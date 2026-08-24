@@ -1,0 +1,96 @@
+# -*- coding: utf-8 -*-
+"""
+FANGCUN entry point.
+
+Everything here exists because of one failure mode: a PyInstaller build made
+with console=False runs through runw.exe, which has no stdout and no stderr.
+If anything raises before the window opens -- a missing DLL, a font probe,
+a level file that did not get bundled -- the process dies silently and the
+user sees a double-click that "does nothing".  There is no traceback
+anywhere to find.
+
+So: the App CONSTRUCTOR is inside the try block, not just the main loop; a
+startup log is written next to the save file from the very first line; and
+any escaping exception is shown with a native MessageBoxW, which works
+without a console.
+"""
+
+import os
+import sys
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+PARENT = os.path.dirname(HERE)
+if PARENT not in sys.path:
+    sys.path.insert(0, PARENT)
+
+
+def log_path():
+    try:
+        folder = os.path.join(os.path.expanduser('~'), '.fangcun')
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        return os.path.join(folder, 'startup.log')
+    except Exception:
+        return os.path.join(os.path.abspath('.'), 'fangcun_startup.log')
+
+
+def note(msg):
+    try:
+        f = open(log_path(), 'a', encoding='utf-8')
+        f.write(msg + '\n')
+        f.close()
+    except Exception:
+        pass
+
+
+def popup(title, body):
+    """Native message box -- the only way to report anything under runw.exe."""
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, body, title, 0x10)
+        return
+    except Exception:
+        pass
+    try:
+        sys.stderr.write(title + '\n' + body + '\n')
+    except Exception:
+        pass
+
+
+def main():
+    note('--- start, python %s, frozen=%s'
+         % (sys.version.split()[0], getattr(sys, 'frozen', False)))
+    import pygame
+    note('pygame %s' % pygame.version.ver)
+    pygame.init()
+    note('pygame.init done')
+
+    from fangcun.ui.app import Game, W, H
+    from fangcun.ui import fonts
+
+    screen = pygame.display.set_mode((W, H))
+    pygame.display.set_caption('FANGCUN')
+    note('display ready')
+
+    fonts.get(20)
+    note('font resolved: %s' % fonts.resolved())
+
+    game = Game(screen)
+    note('levels loaded: %d' % len(game.levels))
+    game.run()
+    pygame.quit()
+    note('clean exit')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        tb = traceback.format_exc()
+        note('CRASH\n' + tb)
+        popup('FANGCUN failed to start',
+              tb + '\n\nA copy of this was written to:\n' + log_path())
+        sys.exit(1)
