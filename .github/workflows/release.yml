@@ -1,0 +1,127 @@
+# Builds the game for Windows, Android and iOS and tries each one out.
+# A tag like v4.0.0 also puts the files into a release of that name.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+    branches: ['claude/**']
+    paths: ['packaging/**', '.github/workflows/release.yml', 'main.py', 'ui/device.py']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  SDL_AUDIODRIVER: dummy
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: fangcun}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: pip install pygame==2.6.1 pyinstaller==6.16.0
+      - name: Rules and controls on Windows
+        env: {SDL_VIDEODRIVER: dummy, PYTHONUTF8: '1'}
+        run: |
+          python -m fangcun.tools.test_rules | tail -3
+          python -m fangcun.tools.test_controls | tail -3
+          python -m fangcun.tools.test_editor | tail -3
+      - name: Build
+        run: |
+          pyinstaller --distpath dist --workpath work -y fangcun/packaging/windows/fangcun.spec 2>&1 | tail -15
+          ls -l dist
+      - name: Start it
+        shell: pwsh
+        run: |
+          $log = "$HOME\.fangcun\startup.log"
+          if (Test-Path $log) { Remove-Item $log }
+          $p = Start-Process dist\fangcun.exe -PassThru
+          Start-Sleep 25
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $pic = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($pic).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $pic.Save("$PWD\windows.png")
+          Get-Content $log
+          if ($p.HasExited) { throw "the game ended by itself" }
+          if (-not (Select-String -Path $log -Pattern "levels loaded: 102")) { throw "no levels" }
+          Stop-Process -Name fangcun
+      - uses: actions/upload-artifact@v4
+        with: {name: windows, path: dist/fangcun.exe}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: shots-windows, path: windows.png}
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: fangcun}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - name: Build
+        run: |
+          sudo apt-get install -y -q ninja-build > /dev/null
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"; echo "$ANDROID_NDK_HOME"
+          fangcun/packaging/android/build.sh work fangcun.apk 2>&1 | grep -v "Building C\|Building CXX"
+          test -f fangcun.apk
+          cp work/unsigned.apk .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: |
+            fangcun.apk
+            unsigned.apk
+      - name: Allow the emulator to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Play it in an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash fangcun/packaging/android/try.sh fangcun.apk shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: shots-android, path: shots}
+
+  ios:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [device, simulator]
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: fangcun}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - name: Build
+        run: |
+          if [ ${{ matrix.sdk }} = simulator ]; then export TEST=1; fi
+          fangcun/packaging/ios/build.sh work ${{ matrix.sdk }}
+      - uses: actions/upload-artifact@v4
+        if: matrix.sdk == 'device'
+        with: {name: ios, path: work/fangcun-ios.ipa}
+      - name: Play it in the simulator
+        if: matrix.sdk == 'simulator'
+        run: fangcun/packaging/ios/try.sh work/fangcun.app shots
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.sdk == 'simulator'
+        with: {name: shots-ios, path: shots}

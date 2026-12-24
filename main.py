@@ -67,6 +67,8 @@ def main():
                               'LandscapeLeft LandscapeRight')
         os.environ.setdefault('SDL_ANDROID_TRAP_BACK_BUTTON', '1')
         os.environ.setdefault('SDL_IOS_HIDE_HOME_INDICATOR', '2')
+    # smooth edges where the picture is enlarged: full screen and phones
+    os.environ.setdefault('SDL_RENDER_SCALE_QUALITY', 'linear')
     import pygame
     note('pygame %s' % pygame.version.ver)
     pygame.mixer.pre_init(44100, -16, 2, 512)     # small buffer: no lag

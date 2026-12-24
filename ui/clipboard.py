@@ -23,8 +23,8 @@ _lib = None
 def _candidates():
     if IOS:                            # built into the program itself
         return [None]
-    if ANDROID:
-        return ['libSDL2.so']
+    if ANDROID:                        # see packaging/native
+        return ['libmain.so']
     here = os.path.dirname(os.path.abspath(pygame.__file__))
     if sys.platform.startswith('win'):
         return ['SDL2.dll', os.path.join(here, 'SDL2.dll')]

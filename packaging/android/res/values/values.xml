@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">方寸</string>
+    <color name="paper">#F3DDBB</color>
+    <!-- what is seen for a moment before the game draws itself -->
+    <style name="AppTheme" parent="android:Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowBackground">@color/paper</item>
+    </style>
+</resources>
