@@ -11,9 +11,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"; work=$(cd "$1" && pwd)
 deps="$work/deps"
 if [ "$2" = device ]; then
-    sdk=iphoneos; slice=ios-arm64
+    sdk=iphoneos; arch=arm64; slice=ios-arm64
 else
-    sdk=iphonesimulator; slice=ios-arm64_x86_64-simulator
+    sdk=iphonesimulator; arch=$(uname -m)     # the simulator is this Mac
+    slice=ios-arm64_x86_64-simulator
 fi
 [ -d "$deps/Python.xcframework" ] || "$here/../fetch.sh" ios "$deps"
 
@@ -21,7 +22,7 @@ echo "== native"
 cmake -S "$here/../native" -B "$work/$sdk" -G "Unix Makefiles" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$sdk \
-    -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+    -DCMAKE_OSX_ARCHITECTURES=$arch -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
     -DTEST_HOOK=${TEST:-0} -DDEPS="$deps" > "$work/$sdk.log" 2>&1 \
     || { tail -40 "$work/$sdk.log"; exit 1; }
 cmake --build "$work/$sdk" --target fangcun -j "$(sysctl -n hw.ncpu)" \
@@ -41,7 +42,7 @@ py="$deps/Python.xcframework"
 mkdir -p "$app/Frameworks" "$app/python/lib"
 rsync -a --exclude Headers "$py/$slice/Python.framework" "$app/Frameworks/"
 rsync -a "$py/lib/python3.13/" "$work/stdlib/"
-rsync -a "$py/$slice/lib-arm64/python3.13/" "$work/stdlib/"
+rsync -a "$py/$slice/lib-$arch/python3.13/" "$work/stdlib/"
 python3 "$here/../stage.py" stdlib "$work/stdlib" "$app/python/lib/python3.13"
 
 # Apple wants every extension module as a framework of its own; the script
