@@ -58,6 +58,25 @@ def popup(title, body):
         pass
 
 
+def window_fits(pygame, w, h):
+    """Is there room for a window that is large enough to read?  Laptops
+    are often lower than the game is high, or count in tiny pixels; the
+    game starts in full screen there, F11 brings the window back."""
+    try:
+        dw, dh = pygame.display.get_desktop_sizes()[0]
+    except (AttributeError, IndexError, pygame.error):
+        return True
+    times = min(dw // w, (dh - 80) // h)         # title bar and task bar
+    zoom = 1.0
+    try:
+        import ctypes
+        zoom = ctypes.windll.user32.GetDpiForSystem() / 96.0
+    except Exception:                            # not Windows, or an old one
+        pass
+    note('desktop %dx%d, zoom %.2f' % (dw, dh, zoom))
+    return times >= 1 and times >= .7 * zoom
+
+
 def main():
     note('--- start, python %s, frozen=%s'
          % (sys.version.split()[0], getattr(sys, 'frozen', False)))
@@ -67,6 +86,8 @@ def main():
                               'LandscapeLeft LandscapeRight')
         os.environ.setdefault('SDL_ANDROID_TRAP_BACK_BUTTON', '1')
         os.environ.setdefault('SDL_IOS_HIDE_HOME_INDICATOR', '2')
+    # real pixels on Windows, instead of a picture blown up by the system
+    os.environ.setdefault('SDL_WINDOWS_DPI_AWARENESS', 'permonitorv2')
     # smooth edges where the picture is enlarged: full screen and phones
     os.environ.setdefault('SDL_RENDER_SCALE_QUALITY', 'linear')
     import pygame
@@ -79,9 +100,10 @@ def main():
     from fangcun.ui import fonts
 
     try:
-        # logical size stays W x H, the window scales freely
+        # the game always draws W x H, pygame enlarges it
+        full = PHONE or not window_fits(pygame, W, H)
         screen = pygame.display.set_mode(
-            (W, H), pygame.SCALED | (pygame.FULLSCREEN if PHONE
+            (W, H), pygame.SCALED | (pygame.FULLSCREEN if full
                                      else pygame.RESIZABLE))
     except pygame.error as exc:
         note('scaled display refused: %s' % exc)

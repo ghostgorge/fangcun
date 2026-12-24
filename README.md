@@ -17,7 +17,17 @@
 
 ---
 
-## 快速开始
+## 下载
+
+在 [Releases](https://github.com/ghostgorge/fangcun/releases) 里，不用装 Python。
+
+| 文件 | 给谁 | 怎么装 |
+|---|---|---|
+| `…-windows.exe` | Windows 10 / 11，64 位 | 双击就玩。没有买代码签名证书，第一次会弹“Windows 已保护你的电脑”，点“更多信息 → 仍要运行” |
+| `…-android.apk` | Android 7 以上，64 位 | 点开安装，按提示允许“安装未知来源应用” |
+| `…-ios-unsigned.ipa` | iOS 13 以上 | **没有签名，不能直接装。** 用 [AltStore](https://altstore.io) 或 [Sideloadly](https://sideloadly.io) 以自己的 Apple ID 签名后装进手机；免费账号签的 7 天后要续签一次 |
+
+## 从源码运行
 
 ```
 pip install pygame
@@ -27,17 +37,6 @@ python main.py
 需要 Python 3.8+ 和 pygame 2。除 pygame 外没有第三方依赖。画面和音效由代码在启动时生成；背景音乐是六段原创小曲，
 乐谱和音色也写在代码里（`tools/compose.py`），事先渲染成了 `ui/assets/music/*.ogg`。
 源码目录名必须是 `fangcun`（它同时是包名）。
-
-### 打包 exe
-
-游戏运行时要读两类数据文件，PyInstaller 的 spec 里两条都要写：
-
-```python
-datas=[('fangcun/levels/data/chapters.xsb', 'fangcun/levels/data'),
-       ('fangcun/ui/assets', 'fangcun/ui/assets')],
-```
-
-漏掉第二条不会崩溃，但会退回系统字体，也没有背景音乐。启动日志始终写在 `~/.fangcun/startup.log`。
 
 ---
 
@@ -58,10 +57,22 @@ datas=[('fangcun/levels/data/chapters.xsb', 'fangcun/levels/data'),
 | `Esc` | 按钮 | 返回 |
 | `Shift` ×2 | | 作弊窗口（演示解法 / 跳关 / 解锁 / 死局格） |
 
+手机和平板上（横屏）：
+
+| 手势 | 功能 |
+|---|---|
+| 朝一个方向滑 | 走一步、推箱；滑完不松手就一直走 |
+| 点一个空格 | 自动走过去；点相邻格就是走一步 |
+| 点按钮 | 撤销、重做、重开、提示、道具 |
+| 选好道具后滑一下或点一格 | 朝那个方向用 |
+| 系统返回键（安卓） | 返回 |
+| 连点两下关卡名 | 作弊窗口 |
+
 设置里可以切换中英文、调音乐和音效、关闭死局提示、关闭动画。没打完的关会自动记住，下次从原处接着走。
 存档是明文 JSON：`~/.fangcun/save.json`。从 4.0 起成绩记在**盘面本身的指纹**上，不再记在“第几章第几关”上，
 以后插入新章节也不会错位。3.0 的成绩会自动跟着关卡搬过来（90 关里 85 关原样保留，被替换的 5 关另存到 `levels_v3`）；
 更早版本的成绩另存在 `levels_v1` / `levels_v2`。自己做的关卡在 `~/.fangcun/my_levels.xsb`。
+手机上这些文件在应用自己的目录里，卸载时会一起删掉；iPhone 可以在“文件”App 里看到它们。
 
 ---
 
@@ -177,6 +188,7 @@ python -m fangcun.tools.test_solver       # 求解器的剪枝与不剪枝结果
 python -m fangcun.tools.test_workshop     # 工坊：画布、导入导出、求解、帮我摆
 python -m fangcun.tools.test_editor       # 工坊界面：真实的鼠标、键盘、输入法事件
 python -m fangcun.tools.test_controls     # 键盘、鼠标、撤销重做、道具、录制、提示、演示、续玩、存档迁移
+python -m fangcun.tools.test_touch        # 手机：滑动、点按、返回键、切到后台再回来
 python -m fangcun.tools.smoke_ui          # 中英文全部画面；102 关逐关按最优解通关拿三星
 python -m fangcun.tools.verify_library    # 重解全部关卡，核对上面五条
 python -m fangcun.tools.test_forge        # C++ 与 Python 规则对拍（需要 g++）
@@ -227,14 +239,42 @@ fangcun/
 │   ├── app.py           场景、输入、存档
 │   ├── workshop.py      工坊的两个场景：抽屉和剪裁台
 │   ├── clipboard.py     剪贴板，中文不会变乱码
+│   ├── device.py        电脑还是手机，存档放在哪里
 │   ├── legacy.py        3.0 的关卡位置与指纹对照表，只用来搬成绩
 │   ├── i18n.py          中英文
 │   └── assets/          字体、背景音乐
+├── packaging/           Windows、安卓、iOS 的打包，图标
 └── tools/               测试、校验、forge、作曲
 ```
 
 **所有移动都必须走 `core/rules.py`。** 玩家、箱子、对影、回响、滑冰、风、传送门出口，全部是同一个函数里的分支。
 渲染器也不自己推算轨迹，而是回放规则引擎给出的记录，所以画面和规则不会各说各话。
+
+---
+
+## 打包
+
+推送 `packaging/` 的改动或打一个 `v*` 标签时，`.github/workflows/release.yml` 会在 GitHub 上把三个平台都构建一遍，
+并且真的运行：exe 在 Windows 上启动，APK 在安卓模拟器里滑动和点按，iOS 版在模拟器里跑触屏测试。
+
+**发新版**：改 `__init__.py` 里的版本号，然后在网页上新建一个 Release，标签写成 `v` + 版本号。
+构建完成后三个文件会自动挂到这个 Release 上。
+
+**APK 的签名**：安卓只允许用同一把钥匙签的新版覆盖旧版。在仓库的 Settings → Secrets and variables → Actions 里放
+`FANGCUN_KEYSTORE`（PKCS12 文件的 base64，别名 `fangcun`）和 `FANGCUN_KEYPASS`（密码）；
+没放的话每次用一把临时钥匙，装新版前得先卸载旧版。钥匙不要提交进仓库。
+
+自己动手：
+
+```
+pyinstaller packaging/windows/fangcun.spec            # Windows，得到 dist/fangcun.exe
+packaging/android/build.sh 工作目录 fangcun.apk         # 要 Android SDK 35、NDK、JDK 17、Python 3.13
+packaging/ios/build.sh 工作目录 device                  # 要装了 Xcode 的 Mac、Python 3.13
+```
+
+pygame 没有手机版。`packaging/native` 把 SDL2 和 pygame 的 C 部分直接编进程序里，
+配上现成的手机版 Python（iOS 来自 BeeWare，安卓来自 Chaquopy）；加 `-DHOST_TEST=ON` 可以在电脑上先编一个同样的程序试跑。
+图标由 `packaging/icon.py` 用游戏里的剪纸零件画出来。
 
 ---
 

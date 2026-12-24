@@ -14,6 +14,7 @@ finish() {
 trap finish EXIT
 adb root; adb wait-for-device; sleep 3
 adb shell settings put global window_animation_scale 0
+adb shell settings put global hide_error_dialogs 1   # the launcher is slow here
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb install "$apk"
 adb logcat -c
@@ -33,16 +34,18 @@ echo "screen $size"
 at() { python3 -c "
 W, H = map(int, '$size'.split()); s = min(W / 1280, H / 800)
 print(int((W - 1280 * s) / 2 + $1 * s), int((H - 800 * s) / 2 + $2 * s))"; }
-adb shell input tap $(at 640 400); sleep 4; shot 2_level
-adb shell input swipe $(at 640 400) $(at 840 400) 200; sleep 1; shot 3_swiped
-adb shell input swipe $(at 640 400) $(at 640 250) 200; sleep 1; shot 4_swiped
-adb shell input keyevent KEYCODE_BACK; sleep 2; shot 5_back
-adb shell input keyevent KEYCODE_HOME; sleep 2
-adb shell am start -W -n $app/.MainActivity; sleep 3; shot 6_again
+# The machine draws without a graphics card, so everything takes long.
+adb shell input tap $(at 640 400); sleep 20; shot 2_level
+adb shell input swipe $(at 640 400) $(at 440 400) 150; sleep 3; shot 3_left
+adb shell input swipe $(at 640 400) $(at 640 600) 150; sleep 3; shot 4_down
+adb shell input swipe $(at 640 400) $(at 440 400) 2500; shot 5_held
+adb shell input keyevent KEYCODE_HOME; sleep 3
+adb shell am start -W -n $app/.MainActivity; sleep 5; shot 6_again
+adb shell input keyevent KEYCODE_BACK; sleep 12; shot 7_back
 adb shell pidof $app
 # a second start must not unpack again, and must find the progress
 adb shell am force-stop $app; adb shell am start -W -n $app/.MainActivity
-sleep 6; shot 7_second_start
+sleep 10; shot 8_second_start
 log | tail -8
 adb shell ls -R /data/data/$app/files/fangcun_save | head
 ! grep -q CRASH <(log)
