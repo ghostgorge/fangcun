@@ -80,19 +80,54 @@ def main():
     key(pygame.K_RETURN)
     run(1500)
     check('keyboard opens the chapters', g.scene == 'chapters')
-    click((app.W // 2, 700))
+    click((app.W // 2, 660))
     run(1500)
     check('locked chapters stay shut', g.scene == 'chapters' and g.toast)
-    click((150, 260))
+    click((150, 210))
     run(1500)
     check('clicking a chapter opens it', g.scene == 'levels')
     click((250, 270))
     run(1500)
     check('clicking a level starts it', g.scene == 'play' and
           g.key_of(g.board) == '1-1')
+    check('a new mechanic explains itself first',
+          g.lesson is not None and g.lesson.key == 'c_box')
+    run(6000)
+    key(pygame.K_RIGHT)
+    check('the board waits meanwhile', g.moves == 0)
+    key(pygame.K_RETURN)
+    check('Enter closes the card', g.lesson is None and
+          g.save.data['seen'] == ['c_box'])
+    key(pygame.K_i)
+    check('I brings it back', g.lesson is not None)
+    click((640, 300))
+    check('a click closes it too', g.lesson is None)
+    line = list(g.board.solution)
+    for act in line[:5]:
+        g.apply(act)
+    before = g.state
     key(pygame.K_ESCAPE)
     run(1500)
     check('Esc goes back', g.scene == 'levels')
+    click((250, 270))
+    run(1500)
+    check('an unfinished level is picked up where it was left',
+          g.state == before and g.moves == 5 and g.lesson is None)
+    for _ in range(5):
+        key(pygame.K_z)
+    check('with its whole history', g.state == g.board.start_state)
+    key(pygame.K_y)
+    key(pygame.K_y)
+    check('Y walks forward again', g.moves == 2 and len(g.future) == 3)
+    g.apply(line[2])
+    check('until something new is done', g.moves == 3 and not g.future)
+    for act in line[3:]:
+        g.apply(act)
+    check('a finished level leaves nothing to resume',
+          g.won and not g.save.data['progress'])
+    run(1500)
+    key(pygame.K_ESCAPE)
+    run(1500)
 
     print('--- input during animation ---')
     b = level("""
@@ -182,7 +217,41 @@ def main():
     key(pygame.K_2)
     key(pygame.K_DOWN)
     check('an item that does nothing is not spent', g.moves == 0 and
-          g.state.items == (1, 1, 1, 1))
+          g.state.items[:4] == (1, 1, 1, 1))
+    b = level("""
+; items: fan=1,patch=1
+##########
+#@  $   o#
+#o       #
+##########
+""")
+    g.start_level(b)
+    run(2500)
+    key(pygame.K_1)
+    check('digits follow the panel, not a fixed list',
+          g.pending_item == app.FAN)
+    check('aiming shows where the box will end up',
+          g.previews() == [(b.idx(5, 2), b.idx(9, 2))])
+    g.draw()
+    key(pygame.K_RIGHT)
+    check('the fan sends it there', not g.state.boxes and
+          len(g.state.pits) == 1)
+    key(pygame.K_2)
+    key(pygame.K_DOWN)
+    check('the patch closes the other pit', not g.state.pits)
+    b = level("""
+#########
+#@  B   #
+#       #
+#  F $ .#
+#########
+""")
+    g.start_level(b)
+    run(2500)
+    click_cell(6, 1)
+    run(2500)
+    check('a stroll goes round buttons', player() == (6, 1) and
+          g.state.flip == 0)
 
     print('--- echo ---')
     b = level("""

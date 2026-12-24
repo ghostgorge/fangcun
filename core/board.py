@@ -39,9 +39,10 @@ def mirrored(d):
 # ---------------------------------------------------------------- items
 # Order is part of the save/solution format: append, never reorder.
 
-PULL, BOMB, ANCHOR, SWAP = 0, 1, 2, 3
-ITEM_KEYS = ('pull', 'bomb', 'anchor', 'swap')
-NO_ITEMS = (0, 0, 0, 0)
+PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH = range(7)
+ITEM_KEYS = ('pull', 'bomb', 'anchor', 'swap', 'fan', 'dye', 'patch')
+NO_ITEMS = (0,) * len(ITEM_KEYS)
+AIMED = (PULL, BOMB, SWAP, FAN, DYE, PATCH)      # used toward a direction
 
 
 class Board(object):
@@ -50,8 +51,9 @@ class Board(object):
     __slots__ = ('width', 'height', 'walls', 'void', 'frame', 'goals',
                  'red_goals', 'pits', 'deep', 'ice', 'plates', 'doors',
                  'echo_pads', 'portals', 'wind', 'thin', 'loot',
+                 'flaps', 'buttons',
                  'start_state', 'name', 'name_en', 'chapter', 'index',
-                 'par', 'items0', 'echo_limit', 'tip', 'solution',
+                 'par', 'rating', 'items0', 'echo_limit', 'tip', 'solution',
                  'deltas', 'floor_cells')
 
     def __init__(self, width, height):
@@ -72,12 +74,15 @@ class Board(object):
         self.wind = {}                # idx -> direction it blows
         self.thin = frozenset()       # tissue floor (initial)
         self.loot = {}                # idx -> item slot lying on the floor
+        self.flaps = {}               # idx -> flip value in which it stands
+        self.buttons = frozenset()    # stepping on one turns every flap
         self.start_state = None
         self.name = ''
         self.name_en = ''
         self.chapter = 0
         self.index = 0
         self.par = 0
+        self.rating = 0               # measured difficulty, see forge.cpp
         self.items0 = NO_ITEMS
         self.echo_limit = 0
         self.tip = ''
@@ -112,14 +117,20 @@ class Board(object):
                 return True
         return False
 
+    def is_raised(self, idx, st):
+        """Is there a flap here, and is it standing up right now?"""
+        return self.flaps.get(idx, -1) == st.flip
+
     def blocked(self, idx, st):
-        """Terrain-level block test (walls and closed doors; open pits are
-        handled separately because boxes may enter them)."""
+        """Can nothing ENTER this cell?  Walls, closed doors and raised
+        flaps; open pits are handled separately because boxes may enter
+        them.  A door or flap never crushes: what already stands there holds
+        it down and may leave."""
         if self.is_wall(idx, st):
             return True
         if idx in self.doors and not self.is_open_door(st):
             return True
-        return False
+        return self.is_raised(idx, st)
 
 
 # ---------------------------------------------------------------- state
@@ -127,7 +138,7 @@ class Board(object):
 _StateBase = namedtuple(
     'State',
     ['player', 'boxes', 'red', 'pits', 'half', 'thin', 'blasted',
-     'items', 'loot', 'anchor', 'twin', 'echo', 'equeue', 'rec'])
+     'items', 'loot', 'flip', 'anchor', 'twin', 'echo', 'equeue', 'rec'])
 
 
 class State(_StateBase):
@@ -140,8 +151,9 @@ class State(_StateBase):
     half     : frozenset of int  -- deep pits already half filled
     thin     : frozenset of int  -- tissue cells that have not torn yet
     blasted  : frozenset of int  -- walls removed by scissors
-    items    : (pull, bomb, anchor, swap) in hand
+    items    : count in hand per slot, in the order of ITEM_KEYS
     loot     : frozenset of int  -- cells whose item is still on the floor
+    flip     : 0 or 1            -- which set of flaps is standing
     anchor   : int index or -1   -- where the pin is stuck
     twin     : int index or -1   -- the mirror twin
     echo     : int index or -1   -- the echo body, -1 when absent
@@ -181,6 +193,7 @@ def make_state(player, boxes, red=(), pits=(), deep=(), thin=(),
                  blasted=frozenset(),
                  items=tuple(items),
                  loot=frozenset(loot),
+                 flip=0,
                  anchor=-1,
                  twin=twin,
                  echo=-1,

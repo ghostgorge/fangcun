@@ -14,10 +14,11 @@ Heuristic
 Pushes still needed, as an optimal assignment of boxes to goals of their own
 colour over the push-distance tables.  One turn moves one body, and a body
 moves at most one box, so pushes bound moves from below; with a twin or an
-echo on the board a turn can hold two pushes and the bound is halved.  While
-an item can still move a box some other way, only the count of unfilled
-goals is trusted.  Every variant is admissible, and states are reopened when
-a cheaper path turns up, so the first win popped is a true optimum.
+echo on the board a turn can hold two pushes and the bound is halved.  Each
+use of an item moves or recolours at most one box, and the boxes it never
+touches have to be pushed the whole way: with W uses left, the W dearest
+goals are free.  Every variant is admissible, and states are reopened when a
+cheaper path turns up, so the first win popped is a true optimum.
 """
 
 import heapq
@@ -30,25 +31,30 @@ from .deadlock import DeadlockTable
 INF = float('inf')
 
 
-def assignment(cost):
-    """Least total of picking one distinct column per row.  Rows are few
-    (goals of one colour), so a DP over column subsets beats anything
-    cleverer in Python."""
-    best = {0: 0}
+def assignment(cost, spare=0):
+    """[least total of picking one distinct column per row when k rows may be
+    left out, for k = 0..spare].  Rows are few (goals of one colour), so a DP
+    over column subsets beats anything cleverer in Python."""
+    best = {(0, 0): 0}                     # (columns used, rows left out)
     for row in cost:
         grown = {}
-        for used, total in best.items():
+        for (used, out), total in best.items():
+            if out < spare and total < grown.get((used, out + 1), INF):
+                grown[used, out + 1] = total
             for j, c in enumerate(row):
                 bit = 1 << j
                 if used & bit or c == INF:
                     continue
-                k = used | bit
+                k = (used | bit, out)
                 if total + c < grown.get(k, INF):
                     grown[k] = total + c
-        if not grown:
-            return INF
         best = grown
-    return min(best.values())
+    least = [INF] * (spare + 1)
+    for (used, out), total in best.items():
+        least[out] = min(least[out], total)
+    for k in range(spare):
+        least[k + 1] = min(least[k + 1], least[k])
+    return least
 
 
 class Solver(object):
@@ -68,30 +74,26 @@ class Solver(object):
 
     # -- heuristic -------------------------------------------------------
 
-    def _pushes_left(self, goals, boxes, tables):
+    def _pushes_left(self, goals, boxes, tables, spare):
         rows = []
         for g in goals:
             table = tables[g]
             rows.append([table.get(b, INF) for b in boxes])
-        return assignment(rows) if rows else 0
+        return assignment(rows, spare)
 
     def h(self, st):
-        by_push = self.dl._movable_only_by_pushing(st)
+        wild, cuts = self.dl.uses_left(st)
         two_bodies = st.twin >= 0 or st.echo >= 0 or (
             self.board.echo_limit > 0 and bool(self.board.echo_pads))
-        key = (st.boxes, st.red, st.blasted, by_push)
+        key = (st.boxes, st.red, cuts, wild)
         got = self._h.get(key)
         if got is None:
-            red_goals = self.board.red_goals
-            if by_push:
-                tables = self.dl.push_tables(st.blasted)
-                got = self._pushes_left(self.dl.plain_goals,
-                                        sorted(st.boxes - st.red), tables)
-                got += self._pushes_left(red_goals, sorted(st.red), tables)
-            else:
-                got = sum(1 for g in self.board.goals
-                          if g not in st.boxes
-                          or (g in red_goals) != (g in st.red))
+            tables = self.dl.push_tables(cuts)
+            plain = self._pushes_left(self.dl.plain_goals,
+                                      st.boxes - st.red, tables, wild)
+            red = self._pushes_left(self.board.red_goals, st.red, tables,
+                                    wild)
+            got = min(plain[k] + red[wild - k] for k in range(wild + 1))
             if two_bodies and got != INF:
                 got = (got + 1) // 2
             self._h[key] = got

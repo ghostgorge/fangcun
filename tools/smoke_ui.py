@@ -68,13 +68,17 @@ def check_scenes(_):
     for p.g.lang.code in ('zh', 'en'):
         for scene in SCENES:
             p.g.scene = scene
-            for p.g.codex_page in range(len(app.CODEX) if scene == 'codex'
-                                        else 1):
+            for i in range(len(app.ENTRIES) if scene == 'codex' else 1):
+                p.g.pick_entry(i)
                 p.draw(scene)
             if scene == 'menu':
                 p.g.cheat_open = True
                 p.draw('cheat')
                 p.g.cheat_open = False
+                p.g.show_lessons(app.ENTRIES)
+                while p.g.lesson is not None:
+                    p.draw('lesson')
+                    p.g.dismiss_lesson()
     return p.fails, 0
 
 

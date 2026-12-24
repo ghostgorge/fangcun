@@ -15,6 +15,7 @@ from fangcun.levels.loader import (parse_level, render_ascii, LevelError,
                                    format_solution, parse_solution)
 from fangcun.solver.deadlock import DeadlockTable
 from fangcun.solver.search import solve_board, replay
+from fangcun.solver.rating import at_a_glance
 
 FAILED = []
 
@@ -296,6 +297,129 @@ check('trades places across pits', at(b, s.player)[0] == 5 and
 check('walls block the line',
       step_game(b, b.start_state, ('swap', DOWN)) is None)
 
+section('flaps')
+b = parse_level("""
+#########
+#@$B F f#
+#       #
+#########
+""")
+F, f = cell(b, 5, 1), cell(b, 7, 1)
+st = b.start_state
+check('one set stands, the other lies flat',
+      b.is_raised(F, st) and not b.is_raised(f, st))
+s = play(b, 'R')
+check('a box on the button turns both sets',
+      not b.is_raised(F, s) and b.is_raised(f, s))
+s = play(b, 'RR')
+check('box off, player on: that is no new press',
+      s.flip == 1 and at(b, s.player) == (3, 1))
+s = play(b, 'RRD')
+check('stepping off does nothing either', s.flip == 1)
+s = play(b, 'RRDU')
+check('stepping on again turns them back', s.flip == 0)
+b = parse_level("""
+########
+#@F   B#
+#      #
+########
+""")
+check('a standing flap blocks', play(b, 'R') is None)
+b = parse_level("""
+#########
+#@ $f B #
+#      M#
+#########
+""")
+s = step_game(b, b.start_state._replace(
+    boxes=frozenset([cell(b, 4, 1)]), player=cell(b, 5, 1),
+    twin=-1, flip=1), ('move', LEFT))
+check('what stands on a flap holds it down and can be pushed off',
+      s is not None)
+
+section('fan')
+b = parse_level("""
+; items: fan=2
+##########
+#@ $   . #
+#  $ o   #
+##########
+""")
+trace = []
+s = step_game(b, b.start_state, ('fan', RIGHT), trace)
+check('blows the box to the wall', cell(b, 8, 1) in s.boxes and
+      at(b, s.player) == (1, 1) and s.items[4] == 1)
+check('and says so in the trace', trace[0][0] == 'box' and
+      len(trace[0][2]) == 5)
+s = play(b, 'D')
+s = step_game(b, s, ('fan', RIGHT))
+check('a pit on the way swallows it', len(s.boxes) == 1 and not s.pits)
+check('nothing in line, nothing spent',
+      step_game(b, b.start_state, ('fan', DOWN)) is None)
+b = parse_level("""
+; items: fan=1
+#######
+#@ $ v#
+#    .#
+#     #
+#######
+""")
+s = step_game(b, b.start_state, ('fan', RIGHT))
+check('a pinwheel turns it', xs(b, s.boxes) == [5] and
+      at(b, min(s.boxes))[1] == 3)
+
+section('dye')
+b = parse_level("""
+; items: dye=1
+########
+#@$ R  #
+########
+""")
+s = step_game(b, b.start_state, ('dye', RIGHT))
+check('the box changes colour in place', s.red == s.boxes and
+      s.boxes == b.start_state.boxes)
+check('which makes the level winnable',
+      play(b, 'RR', s).is_won(b) and not play(b, 'RR').is_won(b))
+check('no colour is ever short while dye is left',
+      not DeadlockTable(b).is_dead(b.start_state))
+check('needs a box right there',
+      step_game(b, b.start_state, ('dye', LEFT)) is None)
+
+section('patch')
+b = parse_level("""
+; items: patch=2
+#######
+#@oO$.#
+#######
+""")
+s = step_game(b, b.start_state, ('patch', RIGHT))
+check('closes a pit', len(s.pits) == 1 and s.items[6] == 1)
+s = play(b, 'R', s)
+s = step_game(b, s, ('patch', RIGHT))
+check('a deep one keeps a layer', len(s.pits) == 1 and len(s.half) == 1)
+
+section('at a glance')
+b = parse_level("""
+########
+#@$ .  #
+#  $ . #
+#      #
+########
+""")
+check('two errands are not a puzzle', at_a_glance(b) is True)
+b = parse_level("""
+ ###   ###
+##. ### .##
+# $       #
+## $     ##
+ ##@    ##
+  ##   ##
+   ## ##
+    ###
+""")
+sol, _ = solve_board(b)
+check('having to come back to a box is', sol and at_a_glance(b) is False)
+
 section('pushpin')
 b = parse_level("""
 ; items: anchor=1
@@ -401,6 +525,7 @@ b = parse_level("""
 sol, info = solve_board(b)
 check('finds the optimum', info['cost'] == 3 and replay(b, sol).is_won(b))
 line = [('move', RIGHT), ('pull', UP), ('bomb', DOWN), ('swap', LEFT),
+        ('fan', UP), ('dye', LEFT), ('patch', DOWN),
         ('anchor',), ('echo', (RIGHT, UP)), ('move', DOWN)]
 check('solutions survive writing and reading',
       list(parse_solution(format_solution(line))) == line)
@@ -410,6 +535,7 @@ for name, text in (
         ('leaking outline', '#####\n#@$. \n#####'),
         ('no player', '#####\n# $.#\n#####'),
         ('too few boxes', '######\n#@$..#\n######'),
+        ('missing colour', '######\n#@$R #\n######'),
         ('unknown character', '######\n#@$.?#\n######'),
         ('lonely portal', '#######\n#@$.1 #\n#######')):
     try:

@@ -27,8 +27,8 @@ the engine's own account instead of re-deriving a second one; it never
 influences the result.
 """
 
-from .board import (DIRS, PULL, BOMB, ANCHOR, SWAP, ITEM_KEYS,
-                    opposite, mirrored)
+from .board import (DIRS, PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH, AIMED,
+                    ITEM_KEYS, opposite, mirrored)
 
 BODIES = ('player', 'twin', 'echo')   # also the names of the State fields
 
@@ -74,7 +74,7 @@ FELL = -1
 
 
 def _glide(board, st, start, direction, boxes, mover, momentum=False,
-           path=None):
+           path=None, blown=False):
     """Carry one thing from ``start`` until it comes to rest.
 
     This is the only motion loop in the game.  A step is always taken (or
@@ -83,7 +83,8 @@ def _glide(board, st, start, direction, boxes, mover, momentum=False,
 
     ``momentum`` means the thing has already arrived at ``start`` this turn
     -- a pusher that stepped into the box's old cell -- so failing to go
-    further is a rest, not an illegal move.
+    further is a rest, not an illegal move.  ``blown`` means the fan sent it:
+    every floor is as good as ice.
 
     Returns (cell, pits, half), with cell == FELL when a box dropped into a
     pit, or None when the thing could not move at all.
@@ -125,7 +126,7 @@ def _glide(board, st, start, direction, boxes, mover, momentum=False,
 
         if pos in board.wind:
             direction = board.wind[pos]
-        elif pos not in board.ice:
+        elif pos not in board.ice and not blown:
             break
         if (pos, direction) in seen:
             break                              # a ring of pinwheels
@@ -134,6 +135,27 @@ def _glide(board, st, start, direction, boxes, mover, momentum=False,
     if not moved:
         return None
     return pos, pits, half
+
+
+def _shove(board, st, cell, direction, trace=None, blown=False):
+    """Set the box at ``cell`` moving.  New State, or None if it is stuck."""
+    path = None if trace is None else []
+    rest = st.boxes - {cell}
+    res = _glide(board, st, cell, direction, rest, 'box', path=path,
+                 blown=blown)
+    if res is None:
+        return None
+    if trace is not None:
+        trace.append(('box', cell, path))
+    dest, pits, half = res
+    boxes, red = rest, st.red
+    if dest != FELL:
+        boxes = rest | {dest}
+    if cell in red:
+        red = red - {cell}
+        if dest != FELL:
+            red = red | {dest}
+    return st._replace(boxes=boxes, red=red, pits=pits, half=half)
 
 
 # ------------------------------------------------------------- main move
@@ -161,23 +183,13 @@ def try_move(board, st, direction, actor='player', trace=None):
     # ---- pushing a box -------------------------------------------------
     if _headwind(board, ahead, direction):
         return None                            # the pusher could not follow
-    rest = st.boxes - {ahead}
-    res = _glide(board, st, ahead, direction, rest, 'box', path=path)
-    if res is None:
+    st = _shove(board, st, ahead, direction, trace)
+    if st is None:
         return None
+    boxes = st.boxes
     if trace is not None:
-        trace.append(('box', ahead, path))
         path = [(ahead, 'step')]
         trace.append((actor, origin, path))
-    dest, pits, half = res
-    boxes, red = rest, st.red
-    if dest != FELL:
-        boxes = rest | {dest}
-    if ahead in red:
-        red = red - {ahead}
-        if dest != FELL:
-            red = red | {dest}
-    st = st._replace(boxes=boxes, red=red, pits=pits, half=half)
 
     # The pusher follows into the vacated cell, and from there behaves like
     # anything else that has just arrived somewhere.
@@ -271,28 +283,74 @@ def try_anchor(board, st):
                        items=_spend(st, ANCHOR))
 
 
-def try_swap(board, st, direction):
-    """Swap charm: trade places with the first box in line of sight.
+def _in_sight(board, st, direction):
+    """The first box in a straight line from the player, or None.
 
     Sight passes over pits, ice, pinwheels and portals, and is stopped by
-    walls, shut doors and other bodies.  Both sides simply appear, so
-    nothing slides afterwards.
+    walls, shut doors, raised flaps and other bodies.
     """
-    if st.items[SWAP] <= 0:
-        return None
     pos = st.player
     while True:
         pos += board.deltas[direction]
         if board.blocked(pos, st) or _body_at(st, pos, 'player'):
             return None
         if pos in st.boxes:
-            break
+            return pos
+
+
+def try_swap(board, st, direction):
+    """Swap charm: trade places with the first box in line of sight.  Both
+    sides simply appear, so nothing slides afterwards."""
+    if st.items[SWAP] <= 0:
+        return None
+    pos = _in_sight(board, st, direction)
+    if pos is None:
+        return None
     boxes = (st.boxes - {pos}) | {st.player}
     red = st.red
     if pos in red:
         red = (red - {pos}) | {st.player}
     return st._replace(player=pos, boxes=boxes, red=red,
                        items=_spend(st, SWAP))
+
+
+def try_fan(board, st, direction, trace=None):
+    """Fan: blow the first box in line of sight away.  It slides as if the
+    whole floor were ice; pits still swallow it, pinwheels still turn it."""
+    if st.items[FAN] <= 0:
+        return None
+    pos = _in_sight(board, st, direction)
+    if pos is None:
+        return None
+    st = _shove(board, st, pos, direction, trace, blown=True)
+    if st is None:
+        return None
+    return st._replace(items=_spend(st, FAN))
+
+
+def try_dye(board, st, direction):
+    """Dye: an adjacent box changes to the other colour."""
+    if st.items[DYE] <= 0:
+        return None
+    pos = st.player + board.deltas[direction]
+    if pos not in st.boxes:
+        return None
+    return st._replace(red=st.red ^ {pos}, items=_spend(st, DYE))
+
+
+def try_patch(board, st, direction):
+    """Patch: paper over an adjacent pit, as good as dropping a box in."""
+    if st.items[PATCH] <= 0:
+        return None
+    pos = st.player + board.deltas[direction]
+    if pos not in st.pits:
+        return None
+    pits, half = st.pits, st.half
+    if pos in board.deep and pos not in half:
+        half = half | {pos}
+    else:
+        pits, half = pits - {pos}, half - {pos}
+    return st._replace(pits=pits, half=half, items=_spend(st, PATCH))
 
 
 # ------------------------------------------------------------------ echo
@@ -358,18 +416,20 @@ def advance_echo(board, st, trace=None):
 
 # -------------------------------------------------------------- top step
 
+def _occupied(st, c):
+    return (c in st.boxes or c == st.player or c == st.twin or c == st.echo)
+
+
 def _settle(board, before, st):
-    """End of turn: tissue tears where someone left, items get picked up.
+    """End of turn: tissue tears where someone left, items get picked up,
+    buttons that were empty and now are not turn the flaps.
 
     Tearing looks at the turn as a whole, so a player following a box over
     tissue keeps the cell alive until the player leaves it too.
     """
     if st.thin:
         torn = [c for c in st.thin
-                if (c in before.boxes or c == before.player
-                    or c == before.twin or c == before.echo)
-                and not (c in st.boxes or c == st.player
-                         or c == st.twin or c == st.echo)]
+                if _occupied(before, c) and not _occupied(st, c)]
         if torn:
             st = st._replace(thin=st.thin.difference(torn),
                              pits=st.pits.union(torn))
@@ -377,17 +437,23 @@ def _settle(board, before, st):
         items = list(st.items)
         items[board.loot[st.player]] += 1
         st = st._replace(items=tuple(items), loot=st.loot - {st.player})
+    pressed = [c for c in board.buttons
+               if _occupied(st, c) and not _occupied(before, c)]
+    if len(pressed) % 2:
+        st = st._replace(flip=1 - st.flip)
     return st
 
 
-_ITEM_USE = {'pull': try_pull, 'bomb': try_bomb, 'swap': try_swap}
+_ITEM_USE = {'pull': try_pull, 'bomb': try_bomb, 'swap': try_swap,
+             'dye': try_dye, 'patch': try_patch}
 
 
 def step_game(board, st, action, trace=None):
     """Play one whole turn.  Returns a new State or None.
 
     action is one of:
-        ('move', d) ('pull', d) ('bomb', d) ('swap', d) ('anchor',)
+        ('move', d) ('anchor',)
+        ('pull', d) ('bomb', d) ('swap', d) ('fan', d) ('dye', d) ('patch', d)
         ('echo', seq)   -- record seq from this pad and rewind, in one go
     """
     kind = action[0]
@@ -415,6 +481,8 @@ def step_game(board, st, action, trace=None):
         return None                 # the tape only records footsteps
     elif kind == 'anchor':
         nxt = try_anchor(board, st)
+    elif kind == 'fan':
+        nxt = try_fan(board, st, action[1], trace)
     elif kind in _ITEM_USE:
         nxt = _ITEM_USE[kind](board, st, action[1])
     else:
@@ -442,7 +510,7 @@ def legal_actions(board, st):
         if nxt is not None:
             out.append((('move', d), nxt))
     if any(st.items) or st.anchor >= 0:
-        for slot in (PULL, BOMB, SWAP):
+        for slot in AIMED:
             if st.items[slot] > 0:
                 for d in DIRS:
                     act = (ITEM_KEYS[slot], d)

@@ -518,6 +518,68 @@ def portal(t, pair, frame):
     return squashed(c.done())
 
 
+COBALT = (62, 104, 190)
+
+
+@cached
+def flap(t, k):
+    """A pleated screen hinged to the floor.  k = 0 lying flat (a floor
+    tile) .. 6 standing (a sprite as tall as a gate)."""
+    pale = (214, 226, 246)
+    if k == 0:
+        h = cell_h(t)
+        c = Canvas(t, h, base=pale)
+        x, y = t * .06, h * .08
+        c.rect(shade(COBALT, .1), x, y, t - 2 * x, h - 2 * y, t * .05)
+        c.rect(pale, x + t * .035, y + t * .03, t - 2 * x - t * .07,
+               h - 2 * y - t * .06, t * .03)
+        for q in range(1, 6):              # dashed folds: walk on it freely
+            fx = t * (.06 + .88 * q / 6.0)
+            for r in range(3):
+                c.line(mix(COBALT, pale, .35), (fx, h * (.20 + .23 * r)),
+                       (fx, h * (.31 + .23 * r)), t * .022)
+        return textured(c.done())
+    w, h = int(t), int(t * 1.02)
+    c = Canvas(w, h, base=CREAM)
+    bot = h - t * .07
+    tall = t * (.10 + .68 * k / 6.0)
+    dip = t * .055                         # pleats: zigzag top and bottom
+    n = 6
+    for q in range(n):
+        x0, x1 = t * (.03 + .94 * q / n), t * (.03 + .94 * (q + 1) / n)
+        a, b = (0, dip) if q % 2 == 0 else (dip, 0)
+        col = COBALT if q % 2 == 0 else (112, 152, 222)
+        c.poly(col, [(x0, bot - tall + a), (x1, bot - tall + b),
+                     (x1, bot - dip + b), (x0, bot - dip + a)])
+        c.poly(pale, [(x0, bot - tall + a + t * .06),
+                      (x1, bot - tall + b + t * .06),
+                      (x1, bot - tall + b + t * .11),
+                      (x0, bot - tall + a + t * .11)])
+    return bordered(textured(c.done()), max(1, t * .022))
+
+
+@cached
+def button(t, down=False):
+    """Step on it and every flap turns over."""
+    h = cell_h(t)
+    c = Canvas(t, h, base=(206, 218, 242))
+    x, y = t / 2.0, h / 2.0
+    c.rect((206, 218, 242), t * .12, h * .13, t * .76, h * .74, t * .12)
+    c.rect(shade(COBALT, .25), t * .12, h * .13, t * .76, h * .74, t * .12,
+           t * .03)
+    lift = 0 if down else t * .07
+    c.ellipse(shade(COBALT, -.4), x, y + t * .03, t * .26, h * .26)
+    c.ellipse(COBALT if not down else shade(COBALT, -.18), x,
+              y + t * .02 - lift, t * .26, h * .26)
+    ink = (236, 242, 255)
+    yy = y + t * .02 - lift
+    c.poly(ink, [(x - t * .13, yy - t * .015), (x + t * .13, yy - t * .015),
+                 (x, yy - t * .12)])
+    c.poly(ink, [(x - t * .13, yy + t * .02), (x + t * .13, yy + t * .02),
+                 (x, yy + t * .12)])
+    return c.done()
+
+
 @cached
 def pad(t):
     """Echo pad: a bell printed on the floor."""
@@ -594,6 +656,53 @@ def icon(name, s):
             tip = m + sgn * s * .20
             c.poly(col, [(tip, y), (tip - sgn * s * .13, y - s * .10),
                          (tip - sgn * s * .13, y + s * .10)])
+    elif name == 'fan':                     # round straw fan, held aslant
+        x, y = s * .42, s * .38
+        c.line((132, 84, 56), (x, y), (s * .88, s * .90), s * .085)
+        c.circle((190, 128, 62), x, y, s * .35)
+        c.circle((244, 212, 138), x, y, s * .295)
+        for q in range(-2, 3):
+            a = math.pi * 1.25 + q * .42
+            c.line((206, 150, 78), (x + s * .19, y + s * .20),
+                   (x + s * .19 + math.cos(a) * s * (.46 - .03 * abs(q)),
+                    y + s * .20 + math.sin(a) * s * (.46 - .03 * abs(q))),
+                   s * .026)
+        c.circle((214, 78, 62), x + s * .19, y + s * .20, s * .075)
+    elif name == 'dye':                     # pot with two colours in it
+        c.rect((236, 224, 204), s * .16, s * .36, s * .68, s * .50, s * .20)
+        c.rect((206, 186, 160), s * .16, s * .36, s * .68, s * .50, s * .20,
+               s * .035)
+        c.ellipse((206, 186, 160), m, s * .38, s * .36, s * .12)
+        c.ellipse(TEAL, m, s * .38, s * .30, s * .085)
+        c.poly(RED, [(m, s * .30), (s * .79, s * .36), (s * .74, s * .43),
+                     (m, s * .465)])
+        c.petal(TEAL, s * .36, s * .16, math.pi / 2, s * .20, s * .13)
+        c.petal(RED, s * .62, s * .10, math.pi / 2, s * .22, s * .14)
+    elif name == 'patch':                   # stitched square of paper
+        c.rect((150, 196, 186), s * .16, s * .16, s * .68, s * .68, s * .08)
+        c.rect((122, 172, 164), s * .16, s * .16, s * .68, s * .68, s * .08,
+               s * .035)
+        for q in range(4):
+            u = s * (.29 + .14 * q)
+            for a, b in (((u - s * .035, s * .255), (u + s * .035, s * .255)),
+                         ((u - s * .035, s * .745), (u + s * .035, s * .745)),
+                         ((s * .255, u - s * .035), (s * .255, u + s * .035)),
+                         ((s * .745, u - s * .035), (s * .745, u + s * .035))):
+                c.line((250, 244, 226), a, b, s * .035)
+        c.poly((250, 244, 226), star_points(m, m, s * .13, .45, 4))
+    elif name == 'redo':
+        c.arc(ink, m - s * .02, m + s * .04, s * .25, math.pi * .45,
+              math.pi * 1.85, s * .10)
+        c.poly(ink, [(s * .90, s * .40), (s * .56, s * .44),
+                     (s * .76, s * .14)])
+    elif name == 'explain':
+        c.circle(ink, m, m, s * .36, s * .09)
+        c.rect(ink, m - s * .05, s * .45, s * .10, s * .24, s * .03)
+        c.circle(ink, m, s * .345, s * .06)
+    elif name == 'knot':                    # difficulty mark
+        for q in range(4):
+            c.petal(RED, m, m, math.pi / 4 + q * math.pi / 2, s * .42, s * .30)
+        c.circle((255, 224, 150), m, m, s * .10)
     elif name == 'undo':
         c.arc(ink, m + s * .02, m + s * .04, s * .25, -math.pi * .85,
               math.pi * .55, s * .10)
@@ -627,7 +736,8 @@ def icon(name, s):
         c.circle(ink, m, s * .62, s * .055)
         c.line(ink, (m, s * .62), (m, s * .74), s * .05)
     out = c.done()
-    if name in ('pull', 'bomb', 'anchor', 'swap', 'hint', 'lock'):
+    if name in ('pull', 'bomb', 'anchor', 'swap', 'fan', 'dye', 'patch',
+                'hint', 'lock', 'knot'):
         out = bordered(out, max(1, s * .035))
     return out
 

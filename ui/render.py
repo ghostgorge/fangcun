@@ -18,7 +18,7 @@ import random
 
 import pygame
 
-from ..core.board import DIRS, UP, DOWN, LEFT, RIGHT
+from ..core.board import DIRS, UP, DOWN, LEFT, RIGHT, ITEM_KEYS
 from . import sprites as S
 from . import theme
 from .paper import (Canvas, blob, blurred, bordered, clamp, ease, ease_out, glow,
@@ -171,6 +171,8 @@ class Renderer(object):
         self.later = []               # [remaining ms, function]
         self.floats = []              # icons rising after a pickup
         self.door_t = self.door_want = 0.0
+        self.flap_t = self.flap_want = 0.0    # 0: the F set stands, 1: f
+        self.gusts = []               # [cells, dx, dy, age]: the fan
         self.intro = INTRO_MS
         self.cheer = None
 
@@ -333,7 +335,9 @@ class Renderer(object):
         self.hold = {}
         self.later = []
         self.floats = []
+        self.gusts = []
         self.cheer = None
+        self.flap_t = self.flap_want = float(st.flip)
         self.door_t = self.door_want = \
             1.0 if board.is_open_door(st) else 0.0
         self.intro = 0.0 if intro and self.enabled else INTRO_MS
@@ -409,10 +413,18 @@ class Renderer(object):
             longest = max(longest, a.total())
 
         if action is not None and len(action) > 1 \
-                and action[0] in ('pull', 'bomb', 'swap'):
+                and action[0] in ITEM_KEYS:
             self.bodies['player'].face(action[1])
         jump = action is not None and action[0] in ('anchor', 'swap')
+        if action is not None and action[0] == 'dye':
+            self._recolour(old, new)
         self._reconcile(new, moved, jump)
+        if action is not None and action[0] == 'fan':
+            self._gust(board, old, action[1])
+        elif action is not None and action[0] == 'patch':
+            cell = old.player + board.deltas[action[1]]
+            self._hold(cell, old, 150)
+            self._after(150, self._puff(cell, (150, 196, 186), 12))
 
         for cell, a in self.boxes.items():
             home = self._home(new, cell)
@@ -422,6 +434,11 @@ class Renderer(object):
                 a.lit = False
 
         # tiles change when the piece that changed them gets there
+        if new.flip != old.flip:
+            for cell in board.buttons:
+                if cell == new.player or cell in new.boxes \
+                        or cell in (new.twin, new.echo):
+                    self._after(longest, self._puff(cell, S.COBALT, 8))
         for cell in (old.pits - new.pits) | (new.half - old.half):
             if cell in falls:
                 self._hold(cell, old, falls[cell])
@@ -437,8 +454,29 @@ class Renderer(object):
         for cell in old.loot - new.loot:
             if trace is not None:
                 x, y = board.xy(cell)
-                name = ('pull', 'bomb', 'anchor', 'swap')[board.loot[cell]]
+                name = ITEM_KEYS[board.loot[cell]]
                 self.floats.append([name, x, y, 0.0])
+
+    def _recolour(self, old, new):
+        """The dyed box changes colour where it stands."""
+        for cell in old.red ^ new.red:
+            a = self.boxes.get(cell)
+            if a is not None:
+                a.red = cell in new.red
+                a.squash = .2
+                a.lit = False
+                self._puff(cell, theme.RED if a.red else theme.TEAL, 16)()
+
+    def _gust(self, board, st, d):
+        """Strokes of wind from the player to the box they blew at."""
+        cells, pos = [], st.player
+        while True:
+            pos += board.deltas[d]
+            cells.append(board.xy(pos))
+            if pos in st.boxes or pos in board.walls:
+                break
+        dx, dy = ((0, -1), (0, 1), (-1, 0), (1, 0))[d]
+        self.gusts.append([cells, dx, dy, 0.0])
 
     def _reconcile(self, new, moved, jump):
         """Bring every piece the trace did not mention to where the state
@@ -567,6 +605,11 @@ class Renderer(object):
         self.clock += dt
         self.door_t += (self.door_want - self.door_t) * (1 - .78 **
                                                          (dt / 16.0))
+        self.flap_t += (self.flap_want - self.flap_t) * (1 - .74 **
+                                                         (dt / 16.0))
+        for g in self.gusts:
+            g[3] += dt
+        self.gusts = [g for g in self.gusts if g[3] < 420]
         if self.intro < INTRO_MS:
             self.intro += dt
         for a in self.boxes.values():
@@ -646,6 +689,11 @@ class Renderer(object):
             down = (i in st.boxes or i == st.player or i == st.echo
                     or i == st.twin)
             surf.blit(S.plate(t, down), self.cell_rect(*b.xy(i)))
+        for i in b.flaps:
+            surf.blit(S.flap(t, 0), self.cell_rect(*b.xy(i)))
+        for i in b.buttons:
+            down = i in st.boxes or i in (st.player, st.echo, st.twin)
+            surf.blit(S.button(t, down), self.cell_rect(*b.xy(i)))
         frame = int(self.clock / 45) % S.SPIN_FRAMES
         order = sorted(min(i, o) for i, o in b.portals.items())
         pair = dict((i, k) for k, i in enumerate(sorted(set(order))))
@@ -769,7 +817,7 @@ class Renderer(object):
     # --------------------------------------------------------------- main
 
     def draw(self, board, st, hint=(), dead_cells=(), aims=(), hover=None,
-             trail=()):
+             trail=(), preview=()):
         t, ch, surf = self.tile, self.ch, self.surface
         m = self.margin
         at = (self.ox - m, self.oy - m)
@@ -844,6 +892,14 @@ class Renderer(object):
             ajar = 1.0 if (i in st.boxes or i in (st.player, st.twin,
                                                   st.echo)) else self.door_t
             queue.append((y + .02, 1, self._door_painter(x, y, ajar)))
+        self.flap_want = float(st.flip)
+        for i, side in board.flaps.items():
+            up = self.flap_t if side else 1 - self.flap_t
+            k = int(round(clamp(up) * 6))
+            if k and not (i in st.boxes or i in (st.player, st.twin,
+                                                 st.echo)):
+                x, y = board.xy(i)
+                queue.append((y + .02, 1, self._flap_painter(x, y, k)))
         spin = int(self.clock / 16) % S.SPIN_FRAMES
         for i in board.wind:
             if i in st.boxes:
@@ -869,7 +925,18 @@ class Renderer(object):
         for q in queue:
             q[2]()
 
-        # -- aiming an item ------------------------------------------------
+        # -- aiming an item: what it would do, then where to aim ----------
+        for src, dst in preview:
+            x0, y0 = self._screen(*board.xy(src))
+            x1, y1 = self._screen(*board.xy(dst))
+            n = max(1, int(math.hypot(x1 - x0, y1 - y0) / (t * .30)))
+            for q in range(1, n):
+                u = (q + (self.clock / 260.0) % 1.0) / n
+                pygame.draw.circle(surf, CREAM, (int(x0 + (x1 - x0) * u),
+                                                 int(y0 + (y1 - y0) * u)),
+                                   max(3, t // 14))
+            r = self.cell_rect(*board.xy(dst))
+            surf.blit(_frame(r.w, r.h, (238, 120, 40), 200), r)
         for d, i in aims:
             r = self.cell_rect(*board.xy(i))
             img = _aim(t, d)
@@ -877,6 +944,8 @@ class Renderer(object):
             img = pygame.transform.smoothscale(
                 img, (int(img.get_width() * k), int(img.get_height() * k)))
             surf.blit(img, img.get_rect(center=r.center))
+        for g in self.gusts:
+            self._draw_gust(g)
         for name, x, y, age in self.floats:
             cx, cy = self._screen(x, y)
             img = S.icon(name, int(t * .6)).copy()
@@ -912,6 +981,36 @@ class Renderer(object):
                 midbottom=(int(cx), int(cy + self.ch * .42))))
         return run
 
+    def _flap_painter(self, x, y, k):
+        def run():
+            cx, cy = self._screen(x, y)
+            img = S.flap(self.tile, k)
+            self.surface.blit(img, img.get_rect(
+                midbottom=(int(cx), int(cy + self.ch * .44))))
+        return run
+
+    def _draw_gust(self, g):
+        cells, dx, dy, age = g
+        t = self.tile
+        x0, y0 = self._screen(*cells[0])
+        span = len(cells) * (t if dx else self.ch)
+        for k, off in enumerate((-.22, .02, .24)):
+            u = clamp((age - k * 50) / 300.0)
+            if not 0 < u < 1:
+                continue
+            a, b = span * ease_out(u) - t * .5, 0
+            tail = max(-t * .5, a - t * .8)
+            wide = off * (self.ch if dx else t)
+            pts = []
+            for q in range(7):
+                along = tail + (a - tail) * q / 6.0
+                sway = wide + math.sin(q * 1.1 + k) * t * .05
+                pts.append((x0 + dx * along + (0 if dx else sway),
+                            y0 + dy * along + (sway if dx else 0)
+                            - t * .25))
+            pygame.draw.lines(self.surface, CREAM, False, pts,
+                              max(2, t // 16))
+
     def _wheel_painter(self, x, y, frame):
         def run():
             cx, cy = self._screen(x, y)
@@ -928,7 +1027,7 @@ class Renderer(object):
             self.surface.blit(g, g.get_rect(center=(int(cx),
                                                     int(cy - t * .12))))
             self._soft_shadow(cx, cy + self.ch * .25, t * .4)
-            name = ('pull', 'bomb', 'anchor', 'swap')[self.board.loot[i]]
+            name = ITEM_KEYS[self.board.loot[i]]
             img = S.icon(name, int(t * .66))
             self.surface.blit(img, img.get_rect(
                 center=(int(cx), int(cy - t * .16 + bob))))
@@ -949,7 +1048,9 @@ class Renderer(object):
                   'deep': lambda: S.pit(t, True), 'thin': lambda: S.tissue(t),
                   'deep_half': lambda: S.pit(t, True, True),
                   'torn': lambda: S.pit(t, torn=True),
-                  'patch': lambda: S.patch(t),
+                  'patched': lambda: S.patch(t),
+                  'flap_flat': lambda: S.flap(t, 0),
+                  'button': lambda: S.button(t),
                   'wind': lambda: S.wind_tile(t, RIGHT,
                                               int(self.clock / 70) % 8)}
         surf.blit(S.tile(t, th.floor[0]), cell)
@@ -964,7 +1065,7 @@ class Renderer(object):
               'box_done': lambda: S.box(t, False, True),
               'player': lambda: S.person(t), 'door': lambda: S.door(t),
               'twin': lambda: S.person(t, 'twin'),
-              'door_open': lambda: S.door(t, 6),
+              'door_open': lambda: S.door(t, 6), 'flap': lambda: S.flap(t, 6),
               'echo': lambda: S.person(t, 'echo')}
         if kind in flat:
             surf.blit(flat[kind](), cell)
@@ -985,7 +1086,7 @@ class Renderer(object):
                 surf.blit(img, img.get_rect(center=cell.center))
             img = up[kind]()
             surf.blit(img, img.get_rect(midbottom=foot))
-        elif kind in ('pull', 'bomb', 'anchor', 'swap'):
+        elif kind in ITEM_KEYS:
             img = S.icon(kind, int(t * .74))
             surf.blit(img, img.get_rect(center=(cell.centerx,
                                                 cell.centery - int(t * .1))))
@@ -1113,12 +1214,21 @@ def thumbnail(board, w, h, dim=False):
                  (board.wind, (130, 200, 140)), (board.plates, (232, 170, 90)),
                  (board.doors, (186, 52, 54)),
                  (board.portals, theme.PORTALS[0]),
-                 (board.echo_pads, (58, 132, 146))]
+                 (board.echo_pads, (58, 132, 146)),
+                 ([i for i, v in board.flaps.items() if v == st.flip],
+                  S.COBALT),
+                 ([i for i, v in board.flaps.items() if v != st.flip],
+                  (190, 208, 240))]
         for cells, col in spots:
             for i in cells:
                 x, y = mid(i)
                 c.rect(col, x - t * .42, y - t * .42, t * .84, t * .84,
                        t * .2)
+        for i in board.buttons:
+            c.circle(S.COBALT, mid(i)[0], mid(i)[1], t * .30)
+        for i in board.loot:
+            c.poly(theme.AMBER, S.star_points(mid(i)[0], mid(i)[1], t * .36,
+                                              .5, 4))
         for i in board.goals:
             col = theme.RED if i in board.red_goals else theme.TEAL
             c.circle(col, mid(i)[0], mid(i)[1], t * .24, max(1, t * .12))

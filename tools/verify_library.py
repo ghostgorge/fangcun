@@ -9,13 +9,16 @@ rules.  Nothing it says is taken on trust: this parses the file that ships
 and re-solves every level with rules.py, the engine the game runs on.
 
 Checks per level:
-  * parses, has an English name, and its tip key exists
+  * parses, and has an English name
   * the recorded par EQUALS the solver's move-optimal length
     (a wrong par silently breaks the 3-star rating for that level)
   * the recorded solution, which demo and hints rely on, replays to a win
     in exactly par moves
+  * the recorded difficulty is what solver/rating.py measures, and it goes
+    up from every level to the next, from the first to the last
+  * it cannot be solved at a glance (one box after another, no coming back)
   * no other level is the same board
-  * mindless play does not clear it: see bot_cap
+  * mindless play does not clear it: see BOT_CAP
 
 Exit code is non-zero on any failure.
 """
@@ -32,17 +35,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
 from fangcun.core.rules import line_cost
 from fangcun.levels.loader import load_file, render_ascii
 from fangcun.solver.dumbots import audit
+from fangcun.solver.rating import measure, at_a_glance
 from fangcun.solver.search import solve_board, replay
-from fangcun.ui.i18n import CHAPTERS, S
+from fangcun.ui.i18n import CHAPTERS
 
 DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
     __file__))), 'levels', 'data', 'chapters.xsb')
 
 
-def bot_cap(index):
-    """Share of bot runs that may win.  A chapter opens with a lesson, which
-    is allowed to be obvious, and has to demand thought by its middle."""
-    return {1: 1.0, 2: 0.7, 3: 0.5}.get(index, 0.25)
+LEVELS = 90
+BOT_CAP = 0.25                 # share of mindless runs that may win
 
 
 def check(board):
@@ -51,14 +53,20 @@ def check(board):
     bad = []
     if not board.name_en:
         bad.append('no English name')
-    if board.tip and (board.tip not in S or board.tip + '_d' not in S):
-        bad.append('unknown tip %r' % board.tip)
     fin = replay(board, board.solution)
     if not board.solution or fin is None or not fin.is_won(board):
         bad.append('recorded solution does not win')
     elif line_cost(board.solution) != board.par:
         bad.append('recorded solution takes %d, par says %d'
                    % (line_cost(board.solution), board.par))
+    else:
+        hard = measure(board, board.solution, board.par).rating
+        if hard != board.rating:
+            bad.append('rating says %d, measured %d' % (board.rating, hard))
+    easy = at_a_glance(board)
+    if easy is not False:
+        bad.append('solvable at a glance' if easy else
+                   'at-a-glance test gave up')
     sol, stats = solve_board(board, timeout=240.0, max_nodes=4000000)
     if sol is None:
         bad.append('NOT SOLVED (%s)' % stats['reason'])
@@ -69,9 +77,9 @@ def check(board):
     if board.par != stats['cost']:
         bad.append('par=%d but optimal=%d' % (board.par, stats['cost']))
     ratio, _ = audit(board, par=stats['cost'], trials=4)
-    if ratio > bot_cap(board.index):
+    if ratio > BOT_CAP:
         bad.append('mindless play wins %.0f%%, cap is %.0f%%'
-                   % (100 * ratio, 100 * bot_cap(board.index)))
+                   % (100 * ratio, 100 * BOT_CAP))
     return bad, (stats['cost'], stats['nodes'], ratio, time.time() - t0)
 
 
@@ -87,8 +95,15 @@ def main():
     t0 = time.time()
     failed = []
     looks = {}
+    if len(boards) != LEVELS:
+        failed.append('expected %d levels' % LEVELS)
+    last = None
     for b in boards:
         tag = '%d-%d' % (b.chapter, b.index)
+        if last and b.rating <= last.rating:
+            failed.append('%s (%d) is not harder than the level before (%d)'
+                          % (tag, b.rating, last.rating))
+        last = b
         twin = looks.setdefault(render_ascii(b, b.start_state), tag)
         if twin != tag:
             failed.append('%s is the same board as %s' % (tag, twin))
@@ -97,12 +112,12 @@ def main():
 
     with ProcessPoolExecutor(args.jobs) as pool:
         results = list(pool.map(check, boards))
-    print('%-6s %-5s %-9s %-6s %-6s %s'
-          % ('level', 'par', 'nodes', 'bots', 'sec', 'name'))
+    print('%-6s %-6s %-5s %-9s %-6s %-6s %s'
+          % ('level', 'rating', 'par', 'nodes', 'bots', 'sec', 'name'))
     for b, (bad, (cost, nodes, ratio, sec)) in zip(boards, results):
         tag = '%d-%d' % (b.chapter, b.index)
-        print('%-6s %-5d %-9d %-6.2f %-6.1f %s  %s'
-              % (tag, cost, nodes, ratio, sec, b.name, ' / '.join(bad)))
+        print('%-6s %-6d %-5d %-9d %-6.2f %-6.1f %s  %s'
+              % (tag, b.rating, cost, nodes, ratio, sec, b.name, ' / '.join(bad)))
         failed += ['%s %s' % (tag, line) for line in bad]
 
     print('checked in %.0fs' % (time.time() - t0))

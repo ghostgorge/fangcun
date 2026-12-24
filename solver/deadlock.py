@@ -14,15 +14,21 @@ may sit wherever it likes).  Both are gone; everything below is phrased as a
 COUNT of boxes that can still be useful, so spare boxes cost nothing.
 
 The tables are built on a graph of cells a box might travel between that is
-deliberately generous -- doors count as open, pits as filled, portals as
+deliberately generous -- doors and flaps count as open, pits as filled, portals as
 free, and ice as somewhere a box may stop or not.  Generous means a "no" is
 a real no.
 """
 
 from ..core.board import (UP, DOWN, LEFT, RIGHT, DIRS, PULL, BOMB, SWAP,
-                          opposite)
+                          FAN, DYE, opposite)
 
 INF = float('inf')
+
+# Items that move a box, a wall or a colour some other way than by pushing.
+# The patch is not one of them: the tables count pits as filled already.
+WILD = (PULL, BOMB, SWAP, FAN, DYE)
+
+ANY_CUT = 'any'                        # push_tables(): scissors still in hand
 
 
 class DeadlockTable(object):
@@ -41,7 +47,11 @@ class DeadlockTable(object):
         """goal -> {cell: least pushes to bring a box from cell to goal}."""
         got = self.dist.get(blasted)
         if got is None:
-            got = dict((g, self._push_distances(g, blasted))
+            gone = blasted
+            if blasted is ANY_CUT:
+                b = self.board
+                gone = b.walls - b.void - b.frame
+            got = dict((g, self._push_distances(g, gone))
                        for g in self.board.goals)
             self.dist[blasted] = got
         return got
@@ -108,13 +118,23 @@ class DeadlockTable(object):
     def _movable_only_by_pushing(self, st):
         """False while an item in hand, or still on the floor, could move a
         box or a wall in some other way."""
-        for slot in (PULL, BOMB, SWAP):
+        for slot in WILD:
             if st.items[slot] > 0:
                 return False
         for cell in st.loot:
-            if self.board.loot[cell] in (PULL, BOMB, SWAP):
+            if self.board.loot[cell] in WILD:
                 return False
         return True
+
+    def uses_left(self, st):
+        """(items that could still act on one box each, tables key): what
+        the player holds or could still pick up.  While scissors are among
+        it, every wall that could be cut counts as gone."""
+        left = list(st.items)
+        for cell in st.loot:
+            left[self.board.loot[cell]] += 1
+        return (left[PULL] + left[SWAP] + left[FAN] + left[DYE],
+                ANY_CUT if left[BOMB] else st.blasted)
 
     def _frozen(self, st, box, boxes, seen):
         """A box is frozen if it cannot move on either axis, counting other
@@ -155,6 +175,10 @@ class DeadlockTable(object):
     def is_dead(self, st):
         """True means: this position can never be won."""
         by_push = self._movable_only_by_pushing(st)
+        if not by_push and (st.items[DYE] > 0 or any(
+                self.board.loot[c] == DYE for c in st.loot)):
+            # colours can still change: only the total is certain
+            return len(st.boxes) < len(self.board.goals)
         key = (st.boxes, st.red, st.blasted, by_push)
         got = self._dead.get(key)
         if got is None:

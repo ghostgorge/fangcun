@@ -13,6 +13,8 @@ FANGCUN extensions -- terrain:
     ^ v < >  pinwheel blowing that way
     p  pressure plate                      |  door
     E  echo pad
+    F  paper flap, standing                f  paper flap, lying flat
+    B  button: turns every flap when something steps on it
     1  portal mouth A                      2  portal mouth B
        (the n-th 1 pairs with the n-th 2, in reading order)
 
@@ -23,6 +25,7 @@ FANGCUN extensions -- colours:
 FANGCUN extensions -- people and items:
     M  mirror twin
     H  thread      S  scissors     A  pushpin     X  swap charm
+    N  fan         D  dye          K  patch
     b  box on ice  a  player on ice
     P  box on a pressure plate     T  box on tissue
 
@@ -30,17 +33,19 @@ Header comments carry metadata:
     ; level: 3-5
     ; name: ...          ; name_en: Ice Waltz
     ; par: 47            ; echo: 4
-    ; items: pull=1,bomb=0,anchor=2,swap=1
+    ; items: pull=1,bomb=0,anchor=2,swap=1,fan=0,dye=0,patch=0
+    ; rating: 742        (measured difficulty)
     ; tip: c_ice         (codex entry introduced by this level)
     ; solution: RRU bL sU a e(UUL) D
 """
 
 from ..core.board import (Board, make_state, ITEM_KEYS, NO_ITEMS,
                           UP, DOWN, LEFT, RIGHT, DIR_NAMES, DIR_FROM_NAME,
-                          PULL, BOMB, ANCHOR, SWAP)
+                          PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH)
 
 WIND = {'^': UP, 'v': DOWN, '<': LEFT, '>': RIGHT}
-LOOT = {'H': PULL, 'S': BOMB, 'A': ANCHOR, 'X': SWAP}
+LOOT = {'H': PULL, 'S': BOMB, 'A': ANCHOR, 'X': SWAP,
+        'N': FAN, 'D': DYE, 'K': PATCH}
 
 ON_GOAL = set('.+*!')
 ON_RED_GOAL = set('R&%')
@@ -49,7 +54,7 @@ RED_BOX = set('r&!')
 ON_ICE = set('~ba')
 PLAYER = set('@+a')
 
-TILES = (set('# -_oOtpP|E12M') | set(WIND) | set(LOOT) | ON_GOAL
+TILES = (set('# -_oOtpP|E12MFfB') | set(WIND) | set(LOOT) | ON_GOAL
          | ON_RED_GOAL | PLAIN_BOX | RED_BOX | ON_ICE | PLAYER)
 
 
@@ -59,7 +64,8 @@ class LevelError(Exception):
 
 # ------------------------------------------------------ solution notation
 
-_ACTION_PREFIX = {'pull': 'p', 'bomb': 'b', 'swap': 's'}
+_ACTION_PREFIX = {'pull': 'p', 'bomb': 'b', 'swap': 's',
+                  'fan': 'f', 'dye': 'd', 'patch': 'k'}
 _PREFIX_ACTION = dict((v, k) for k, v in _ACTION_PREFIX.items())
 
 
@@ -119,7 +125,8 @@ def _parse_items(val):
 
 def _parse_header(lines):
     meta = {'name': '', 'name_en': '', 'chapter': 0, 'index': 0, 'par': 0,
-            'items': NO_ITEMS, 'echo': 0, 'tip': '', 'solution': ()}
+            'items': NO_ITEMS, 'echo': 0, 'tip': '', 'solution': (),
+            'rating': 0}
     for raw in lines:
         key, colon, val = raw.strip()[1:].partition(':')
         if not colon:
@@ -132,7 +139,7 @@ def _parse_header(lines):
                 meta['chapter'], meta['index'] = int(a), int(b)
             elif key in ('name', 'name_en', 'tip'):
                 meta[key] = val
-            elif key in ('par', 'echo'):
+            elif key in ('par', 'echo', 'rating'):
                 meta[key] = int(val)
             elif key == 'items':
                 meta['items'] = _parse_items(val)
@@ -244,12 +251,16 @@ def parse_level(text):
     board.doors = frozenset(where('|'))
     board.echo_pads = frozenset(where('E'))
     board.portals = portals
+    board.flaps = dict([(i, 0) for i in where('F')] +
+                       [(i, 1) for i in where('f')])
+    board.buttons = frozenset(where('B'))
     board.loot = dict((i, LOOT[cells[i]]) for i in where(LOOT))
     board.name = meta['name']
     board.name_en = meta['name_en']
     board.chapter = meta['chapter']
     board.index = meta['index']
     board.par = meta['par']
+    board.rating = meta['rating']
     board.items0 = meta['items']
     board.echo_limit = meta['echo']
     board.tip = meta['tip']
@@ -257,10 +268,13 @@ def parse_level(text):
 
     red = where(RED_BOX)
     plain = where(PLAIN_BOX)
-    if len(red) < len(red_goals):
-        raise LevelError('fewer red boxes than red goals')
-    if len(plain) < len(board.goals) - len(red_goals):
-        raise LevelError('fewer plain boxes than plain goals')
+    dyes = meta['items'][DYE] + sum(1 for v in board.loot.values() if v == DYE)
+    short = (max(0, len(red_goals) - len(red)) +
+             max(0, len(board.goals) - len(red_goals) - len(plain)))
+    if len(red) + len(plain) < len(board.goals):
+        raise LevelError('fewer boxes than goals')
+    if short > dyes:
+        raise LevelError('not enough boxes of the right colour')
 
     board.start_state = make_state(
         players[0], plain + red, red, board.pits, board.deep, board.thin,
@@ -352,6 +366,10 @@ def render_ascii(board, st):
                 ch = 'p'
             elif i in board.echo_pads:
                 ch = 'E'
+            elif i in board.flaps:
+                ch = 'F' if board.is_raised(i, st) else 'f'
+            elif i in board.buttons:
+                ch = 'B'
             elif i in board.portals:
                 ch = '1' if board.portals[i] > i else '2'
             elif i in board.wind:

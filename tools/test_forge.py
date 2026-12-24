@@ -20,11 +20,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 
 from fangcun.core.board import DIR_FROM_NAME, DIR_NAMES
-from fangcun.core.rules import step_game, echo_sequences
-from fangcun.levels.loader import parse_level, LevelError, format_solution
+from fangcun.core.rules import step_game, echo_sequences, line_cost
+from fangcun.levels.loader import parse_level, LevelError, format_solution, parse_solution
+from fangcun.solver.rating import measure, at_a_glance
 from fangcun.solver.search import solve_board
 
-KINDS = ('move', 'pull', 'bomb', 'swap')
+KINDS = ('move', 'pull', 'bomb', 'swap', 'fan', 'dye', 'patch')
 
 
 def compile_forge(folder):
@@ -45,7 +46,7 @@ def random_level(rng, dense=True):
     bag += rng.sample(['P', 'T', 'b'], rng.randint(0, 2))
     if rng.random() < .4:
         bag += ['1', '2'] * rng.randint(1, 2)
-    terrain = 'oOt~~~^v<>p|E##HSAX' if dense else 'ot~^v<>p|#'
+    terrain = 'oOt~~~^v<>p|E##HSAXNDKFfFfBB' if dense else 'ot~^v<>p|#FfB'
     for _ in range(rng.randint(2, max(2, w * h // 2))):
         bag.append(rng.choice(terrain))
     bag = bag[:w * h]
@@ -58,8 +59,9 @@ def random_level(rng, dense=True):
     rows.append('#' * (w + 2))
     head = ['; echo: %d' % rng.randint(0, 3)]
     if dense:
-        head.append('; items: pull=%d,bomb=%d,anchor=%d,swap=%d' % tuple(
-            rng.randint(0, 2) for _ in range(4)))
+        head.append('; items: pull=%d,bomb=%d,anchor=%d,swap=%d,'
+                    'fan=%d,dye=%d,patch=%d' % tuple(
+                        rng.randint(0, 2) for _ in range(7)))
     return '\n'.join(head + rows)
 
 
@@ -69,7 +71,7 @@ def dump(st):
     return '|'.join([str(st.player), ls(st.boxes - st.red), ls(st.red),
                      ls(st.pits), ls(st.half), ls(st.thin), ls(st.blasted),
                      ','.join(str(n) for n in st.items), ls(st.loot),
-                     str(st.anchor), str(st.twin), str(st.echo),
+                     str(st.flip), str(st.anchor), str(st.twin), str(st.echo),
                      ','.join(str(d) for d in st.equeue)])
 
 
@@ -94,7 +96,7 @@ def compare_play(forge, text, seed, steps):
             nxt, legal = step_game(board, st, action), True
         else:
             a, legal = int(head), rest == '1'
-            action = ('anchor',) if a == 16 else (KINDS[a // 4], a % 4)
+            action = ('anchor',) if a == 28 else (KINDS[a // 4], a % 4)
             nxt = step_game(board, st, action)
         if (nxt is not None) != legal:
             return done, 'turn %d %r: legal c++ %s py %s' % (
@@ -112,7 +114,8 @@ def compare_solve(forge, text):
     """Shortest solutions must agree.  Returns (solved, error or None)."""
     out = subprocess.run([forge, 'solve', '20000'], input=text,
                          capture_output=True, text=True).stdout
-    par = int(out.split()[0].split('=')[1])
+    said = dict(p.split('=') for p in out.split('\n')[0].split())
+    par = int(said['par'])
     if par == -2:
         return False, None
     sol, info = solve_board(parse_level(text), timeout=20)
@@ -122,6 +125,15 @@ def compare_solve(forge, text):
     if mine != par:
         return False, 'par: c++ %d py %d (%s)' % (
             par, mine, format_solution(sol or ()))
+    if par > 0:
+        line = parse_solution(out.split('\n')[1])
+        hard = measure(parse_level(text), line, line_cost(line))
+        if hard.par != par or hard.rating != int(said['rating']):
+            return False, 'rating of the same line: c++ %s py %s' % (
+                said, vars(hard))
+        easy = at_a_glance(parse_level(text), 20000)
+        if easy is not None and int(said['sweep']) != int(easy):
+            return False, 'at a glance: c++ %s py %s' % (said['sweep'], easy)
     return par > 0, None
 
 

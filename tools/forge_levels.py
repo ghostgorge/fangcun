@@ -12,7 +12,6 @@ tools.verify_library afterwards, which re-solves the result with rules.py.
 """
 
 import argparse
-import math
 import os
 import subprocess
 import sys
@@ -27,8 +26,9 @@ from fangcun.tools.test_forge import compile_forge
 RECIPES = os.path.join(HERE, 'forge', 'recipes.txt')
 LIBRARY = os.path.join(os.path.dirname(HERE), 'levels', 'data',
                        'chapters.xsb')
-CARRIED = ('name', 'name_en', 'tip')        # recipe headers kept in the level
-PRODUCED = ('par', 'items', 'echo', 'solution')
+CARRIED = ('name', 'name_en')               # recipe headers kept in the level
+PRODUCED = ('par', 'rating', 'items', 'echo', 'solution')
+PER_CHAPTER = 6
 
 
 def header(lines):
@@ -71,49 +71,89 @@ def candidates(folder, tag):
     return [(s, l) for s, _, l in out]
 
 
-def difficulty(head):
-    """How hard the forge's own solution looks: pushes, changes of box,
-    pushes away from every goal, and the size of the space to search."""
-    st = dict((k, int(v)) for k, v in
-              (p.split('=') for p in head['stats'].split()))
-    return (st['pushes'] + 2 * st['switches'] + 3 * st['odd'] +
-            2 * math.log(1 + st['states'] / 100.0, 2) +
-            int(head['par']) / 4.0)
+def target(tag):
+    """(low, high, longest): the measured difficulty wanted at this place in
+    the library, and how many steps it may take to get there.  The curve
+    climbs from the first level to the last without falling back between
+    chapters; solver/rating.py says what the number means."""
+    ch, i = order(tag)
+    n = (ch - 1) * PER_CHAPTER + i - 1
+    want = 500 + 12 * n + .016 * n * n
+    return int(want - 20), int(want + 30), int(24 + .042 * want)
 
 
-def running_order(recipes, picked):
-    """[(final tag, recipe tag)].  Levels that introduce something keep their
-    place; the rest of each chapter is sorted easy to hard by measurement,
-    since a designer's guess about which one is hard is usually wrong."""
-    out = []
+# Seeds aim a little below or above the target in turn, which gives
+# running_order() different ratings to build its staircase from.
+SPREAD = (0, -40, 40, -20, 20)
+
+
+def brief(tag, recipe, seed=0):
+    low, high, longest = target(tag)
+    shift = SPREAD[seed % len(SPREAD)]
+    return '\n'.join(['; rate: %d-%d' % (low + shift, high + shift),
+                      '; longest: %d' % longest] + recipe)
+
+
+def running_order(folder, recipes):
+    """[(final tag, recipe tag, lines)]: one candidate per recipe so that
+    the difficulty rises strictly over the whole library, chapters staying
+    together, with the best total score.  None if that cannot be done."""
+    best = {-1: (0.0, None)}         # last rating so far -> (score, picks)
     for ch in sorted(set(order(t)[0] for t in recipes)):
         tags = [t for t in sorted(recipes, key=order) if order(t)[0] == ch]
-        free = [t for t in tags if 'tip' not in header(recipes[t])]
-        ranked = iter(sorted(free,
-                             key=lambda t: difficulty(header(picked[t]))))
-        for t in tags:
-            out.append((t, next(ranked) if t in free else t))
+        pool = []
+        for bit, t in enumerate(tags):
+            pool += [(int(header(l)['rating']), 1 << bit, s, t, l)
+                     for s, l in candidates(folder, t)]
+        pool.sort(key=lambda p: p[:3])
+        # (recipes used, last rating) -> (score, picks); picks are a linked
+        # list, because most branches are thrown away
+        reach = dict(((0, last), got) for last, got in best.items())
+        for rating, bit, score, tag, lines in pool:
+            for (used, last), (total, picks) in list(reach.items()):
+                if used & bit or rating <= last:
+                    continue
+                key, total = (used | bit, rating), total + score
+                if key not in reach or total > reach[key][0]:
+                    reach[key] = (total, (picks, tag, lines))
+        full = (1 << len(tags)) - 1
+        best = dict((last, got) for (used, last), got in reach.items()
+                    if used == full)
+        if not best:
+            print('chapter %d cannot continue the climb' % ch)
+            return None
+    picks = max(best.values(), key=lambda g: g[0])[1]
+    chain = []
+    while picks:
+        picks, tag, lines = picks
+        chain.append((tag, lines))
+    chain.reverse()
+    count, out = {}, []
+    for tag, lines in chain:
+        ch = order(tag)[0]
+        count[ch] = count.get(ch, 0) + 1
+        out.append(('%d-%d' % (ch, count[ch]), tag, lines))
     return out
 
 
 def assemble(folder, recipes):
-    out = ['; FANGCUN level library',
-           '; outlines and ideas by hand (tools/forge/recipes.txt), piece',
-           '; placement by the forge, every level re-solved by verify_library.',
-           '; par is the move-optimal length and drives the 3-star rating.',
-           '']
-    picked = {}
-    for tag in recipes:
-        got = candidates(folder, tag)
-        if got:
-            picked[tag] = got[0][1]
-    missing = [t for t in sorted(recipes, key=order) if t not in picked]
+    missing = [t for t in sorted(recipes, key=order)
+               if not candidates(folder, t)]
     if missing:
         print('no candidate for: ' + ', '.join(missing))
         return 1
-    for final, tag in running_order(recipes, picked):
-        want, lines = header(recipes[tag]), picked[tag]
-        have = header(lines)
+    chosen = running_order(folder, recipes)
+    if chosen is None:
+        return 1
+    out = ['; FANGCUN level library',
+           '; outlines and ideas by hand (tools/forge/recipes.txt), piece',
+           '; placement by the forge, every level re-solved by verify_library.',
+           '; par is the move-optimal length and drives the 3-star rating;',
+           '; rating is the measured difficulty (solver/rating.py) and only',
+           '; ever goes up from one level to the next.',
+           '']
+    for final, tag, lines in chosen:
+        want, have = header(recipes[tag]), header(lines)
         out.append('; level: ' + final)
         out += ['; %s: %s' % (k, want[k]) for k in CARRIED if k in want]
         out += ['; %s: %s' % (k, have[k]) for k in PRODUCED if k in have]
@@ -121,7 +161,7 @@ def assemble(folder, recipes):
         out.append('---')
     with open(LIBRARY, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(out) + '\n')
-    print('wrote %d levels to %s' % (len(recipes), LIBRARY))
+    print('wrote %d levels to %s' % (len(chosen), LIBRARY))
     return 0
 
 
@@ -150,7 +190,7 @@ def main():
         tag, seed = job
         got = subprocess.run(
             [forge, 'grow', str(seed), str(args.seconds), str(args.states)],
-            input='\n'.join(recipes[tag]), capture_output=True, text=True)
+            input=brief(tag, recipes[tag], seed), capture_output=True, text=True)
         path = os.path.join(args.folder, '%s_%03d.txt' % (tag, seed))
         with open(path, 'w', encoding='utf-8', newline='\n') as f:
             f.write(got.stdout)
@@ -164,9 +204,13 @@ def main():
     for tag in sorted(recipes, key=order):
         got = candidates(args.folder, tag)
         head = header(got[0][1]) if got else {}
-        print('%-5s %-6s par %-4s %s' % (
-            tag, head.get('score', 'NONE'), head.get('par', '-'),
-            head.get('stats', '')))
+        if only and tag not in only:
+            continue
+        want = target(tag)
+        have = sorted(int(header(l)['rating']) for _, l in got)
+        print('%-5s want %4d-%-4d got %-18s par %-4s %s' % (
+            tag, want[0], want[1], ' '.join(map(str, have)) or 'NONE',
+            head.get('par', '-'), head.get('stats', '')))
     return 0
 
 
