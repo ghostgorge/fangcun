@@ -20,10 +20,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 defaults:
   run:
     shell: bash
@@ -145,10 +141,7 @@ jobs:
 
   ios:
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix: {os: [macos-15, macos-latest]}
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
         with: {path: fangcun}
@@ -163,12 +156,12 @@ jobs:
         run: python3 fangcun/packaging/show.py shots
       - uses: actions/upload-artifact@v7
         if: always()
-        with: {name: 'shots-ios-${{ matrix.os }}', path: shots}
+        with: {name: shots-ios, path: shots}
       - name: Build for iPhone and iPad
         if: always()
         run: fangcun/packaging/ios/build.sh work device
       - uses: actions/upload-artifact@v7
-        with: {name: 'ios-${{ matrix.os }}', path: work/fangcun-ios.ipa}
+        with: {name: ios, path: work/fangcun-ios.ipa}
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/')
         run: fangcun/packaging/attach.sh work/fangcun-ios.ipa ios-unsigned.ipa

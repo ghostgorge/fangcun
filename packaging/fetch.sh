@@ -40,6 +40,7 @@ else
     rm -rf "${out:?}/python-android"; mkdir "$out/python-android"
     while read -r part sum; do
         get python-android-$part.zip $sum \
+            https://maven-central.storage-download.googleapis.com/maven2/$a-$part.zip \
             https://repo1.maven.org/maven2/$a-$part.zip \
             https://repo.maven.apache.org/maven2/$a-$part.zip
         to="$out/python-android"
