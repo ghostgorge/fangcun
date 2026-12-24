@@ -39,10 +39,11 @@ def mirrored(d):
 # ---------------------------------------------------------------- items
 # Order is part of the save/solution format: append, never reorder.
 
-PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH = range(7)
-ITEM_KEYS = ('pull', 'bomb', 'anchor', 'swap', 'fan', 'dye', 'patch')
+PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH, GLUE, LAMP = range(9)
+ITEM_KEYS = ('pull', 'bomb', 'anchor', 'swap', 'fan', 'dye', 'patch', 'glue',
+             'lamp')
 NO_ITEMS = (0,) * len(ITEM_KEYS)
-AIMED = (PULL, BOMB, SWAP, FAN, DYE, PATCH)      # used toward a direction
+AIMED = (PULL, BOMB, SWAP, FAN, DYE, PATCH, GLUE)    # used toward a direction
 
 
 class Board(object):
@@ -51,10 +52,10 @@ class Board(object):
     __slots__ = ('width', 'height', 'walls', 'void', 'frame', 'goals',
                  'red_goals', 'pits', 'deep', 'ice', 'plates', 'doors',
                  'echo_pads', 'portals', 'wind', 'thin', 'loot',
-                 'flaps', 'buttons',
+                 'flaps', 'buttons', 'dark',
                  'start_state', 'name', 'name_en', 'chapter', 'index',
                  'par', 'rating', 'items0', 'echo_limit', 'tip', 'solution',
-                 'deltas', 'floor_cells')
+                 'deltas', 'floor_cells', 'key')
 
     def __init__(self, width, height):
         self.width = width
@@ -76,6 +77,7 @@ class Board(object):
         self.loot = {}                # idx -> item slot lying on the floor
         self.flaps = {}               # idx -> flip value in which it stands
         self.buttons = frozenset()    # stepping on one turns every flap
+        self.dark = 0                 # how far one sees; 0: broad daylight
         self.start_state = None
         self.name = ''
         self.name_en = ''
@@ -87,6 +89,7 @@ class Board(object):
         self.echo_limit = 0
         self.tip = ''
         self.solution = ()            # recorded optimal line, may be empty
+        self.key = ''                 # fingerprint, filled in when needed
         self.deltas = (-width, width, -1, 1)
         self.floor_cells = frozenset()
 
@@ -138,7 +141,8 @@ class Board(object):
 _StateBase = namedtuple(
     'State',
     ['player', 'boxes', 'red', 'pits', 'half', 'thin', 'blasted',
-     'items', 'loot', 'flip', 'anchor', 'twin', 'echo', 'equeue', 'rec'])
+     'items', 'loot', 'flip', 'anchor', 'twin', 'echo', 'equeue', 'rec',
+     'glue', 'lamps'])
 
 
 class State(_StateBase):
@@ -159,6 +163,9 @@ class State(_StateBase):
     echo     : int index or -1   -- the echo body, -1 when absent
     equeue   : tuple of remaining directions for the echo body
     rec      : tuple of recorded directions, or None when not recording
+    glue     : sorted tuple of (a, b), a < b: pairs of boxes stuck together
+    lamps    : frozenset of int  -- cells where a lantern hangs.  Light only:
+               no rule ever looks at it, and solvers drop it (see plain())
     """
 
     __slots__ = ()
@@ -173,6 +180,26 @@ class State(_StateBase):
             if (g in board.red_goals) != (g in self.red):
                 return False
         return True
+
+    def mate(self, box):
+        """The box this one is glued to, or -1."""
+        for a, b in self.glue:
+            if a == box:
+                return b
+            if b == box:
+                return a
+        return -1
+
+    def plain(self, board):
+        """The same position without anything that is only about light.  Two
+        states that differ in lanterns alone are one state to a solver."""
+        if not self.lamps and not self.items[LAMP] and not board.dark:
+            return self
+        items = list(self.items)
+        items[LAMP] = 0
+        return self._replace(
+            items=tuple(items), lamps=frozenset(),
+            loot=frozenset(c for c in self.loot if board.loot[c] != LAMP))
 
     def key(self):
         """Search key.  Every field can change what is reachable, so the
@@ -198,4 +225,6 @@ def make_state(player, boxes, red=(), pits=(), deep=(), thin=(),
                  twin=twin,
                  echo=-1,
                  equeue=(),
-                 rec=None)
+                 rec=None,
+                 glue=(),
+                 lamps=frozenset())

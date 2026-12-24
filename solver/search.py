@@ -17,7 +17,8 @@ moves at most one box, so pushes bound moves from below; with a twin or an
 echo on the board a turn can hold two pushes and the bound is halved.  Each
 use of an item moves or recolours at most one box, and the boxes it never
 touches have to be pushed the whole way: with W uses left, the W dearest
-goals are free.  Every variant is admissible, and states are reopened when a
+goals are free.  A push that moves a glued pair moves two boxes, so each of
+them counts for half.  Every variant is admissible, and states are reopened when a
 cheaper path turns up, so the first win popped is a true optimum.
 """
 
@@ -74,26 +75,30 @@ class Solver(object):
 
     # -- heuristic -------------------------------------------------------
 
-    def _pushes_left(self, goals, boxes, tables, spare):
+    def _pushes_left(self, goals, boxes, st, cuts, spare):
+        """In half pushes."""
+        tables = self.dl.push_tables(cuts)
+        loose = self.dl.loose_tables(cuts) if st.glue else None
         rows = []
         for g in goals:
-            table = tables[g]
-            rows.append([table.get(b, INF) for b in boxes])
+            rows.append([loose[g].get(b, INF) if st.mate(b) >= 0
+                         else 2 * tables[g].get(b, INF) for b in boxes])
         return assignment(rows, spare)
 
     def h(self, st):
         wild, cuts = self.dl.uses_left(st)
         two_bodies = st.twin >= 0 or st.echo >= 0 or (
             self.board.echo_limit > 0 and bool(self.board.echo_pads))
-        key = (st.boxes, st.red, cuts, wild)
+        key = (st.boxes, st.red, cuts, wild, st.glue)
         got = self._h.get(key)
         if got is None:
-            tables = self.dl.push_tables(cuts)
             plain = self._pushes_left(self.dl.plain_goals,
-                                      st.boxes - st.red, tables, wild)
-            red = self._pushes_left(self.board.red_goals, st.red, tables,
+                                      st.boxes - st.red, st, cuts, wild)
+            red = self._pushes_left(self.board.red_goals, st.red, st, cuts,
                                     wild)
             got = min(plain[k] + red[wild - k] for k in range(wild + 1))
+            if got != INF:
+                got = (got + 1) // 2
             if two_bodies and got != INF:
                 got = (got + 1) // 2
             self._h[key] = got
@@ -116,6 +121,7 @@ class Solver(object):
         board = self.board
         if start is None:
             start = board.start_state
+        start = start.plain(board)
         self.nodes = 0
         self.reason = ''
         if start.is_won(board):

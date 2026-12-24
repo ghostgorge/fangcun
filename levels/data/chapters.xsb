@@ -814,20 +814,193 @@
 ###########
 ---
 ; level: 10-1
-; name: 顺风
-; name_en: Tailwind
-; par: 48
-; rating: 1172
-; solution: URUULDDUULLLDDDDRRRUULDRDLLLLLLRUURUURRRDRDLULDD
- ###########
-##   . $   ##
-#   # > #   #
-#   #   #$$ #
-#   # < #@$ #
-## .     . ##
- ###########
+; name: 冰上双人
+; name_en: Pairs on Ice
+; par: 64
+; rating: 1186
+; items: pull=0,bomb=0,anchor=0,swap=0,fan=0,dye=0,patch=0,glue=1
+; solution: gRRURRRDDDLLLUULURRRDRLURRRDDULLDRRRULLLLDLUUURULRRRDLLLRRDDLLLUU
+###########
+#. .~~~  .#
+#@$$~~~$  #
+##$##~## ##
+#   ~~~   #
+#   ~~~   #
+###########
 ---
 ; level: 10-2
+; name: 同心
+; name_en: Hand in Hand
+; par: 43
+; rating: 1202
+; items: pull=0,bomb=0,anchor=0,swap=0,fan=0,dye=0,patch=0,glue=1
+; solution: DRDLLRULLDDgRLLDDRRURULUULLDLLUURDDDRRRURDRU
+ ###   ###
+##  ### @##
+#      $..#
+#    #  $ #
+##     $$##
+ ##. # .##
+  ##   ##
+   #####
+---
+; level: 10-3
+; name: 独木桥
+; name_en: Log Bridge
+; par: 47
+; rating: 1208
+; solution: LLDLDDRDRRUUDLLUUgRRRRRDDRDRURUULDDUULULDDDRDLLL
+ #########
+##  @o   ##
+#  $ o    #
+#G # o #  #
+#.$ $o  $ #
+##.. o  .##
+ #########
+---
+; level: 10-4
+; name: 双燕
+; name_en: Two Swallows
+; par: 60
+; rating: 1210
+; solution: DRURDLDRURDLDRRRRgRDRULUURRRDLULDRDLLLLRRDDLLULURULRDRRDRULUR
+#####   #####
+#@  #####   #
+# $ G #    $#
+##..  #  . ##
+ ##      $##
+  ## $#  ##
+   ##   ##
+    #####
+---
+; level: 10-5
+; name: 对联
+; name_en: Couplet
+; par: 58
+; rating: 1222
+; solution: RRUURUDDLDLDLgLLLULUURDRRDRRULLLLLULDLDDRRRUDRRRUULLLLLDLUU
+####   ####
+#R ##### G#
+#    #    #
+#   r$    #
+#    #@   #
+# . $ $ ..#
+#  #####  #
+####   ####
+---
+; level: 10-6
+; name: 鹊桥
+; name_en: Magpie Bridge
+; par: 56
+; rating: 1224
+; items: pull=0,bomb=0,anchor=0,swap=0,fan=0,dye=0,patch=0,glue=1
+; solution: RDRRDRDLLLLLLULLDRURDRRRRUULULLDgLULDDLLDRRRDDLURULLRRRRR
+  #######
+ ##  @$ ##
+##$  #   ##
+#  $# # $ #
+#.      ..#
+##   #   ##
+ ##     ##
+  #######
+---
+; level: 11-1
+; name: 萤火
+; name_en: Fireflies
+; par: 39
+; rating: 1226
+; dark: 2
+; solution: RRLLLLLURURDURRDRRDDRDLLLLUULRRLDDLLDLU
+  #######
+ ## $o  ##
+## $ #$ L##
+#  . @$.  #
+# .## ##  #
+#         #
+##   #   ##
+ ##     ##
+  #######
+---
+; level: 11-2
+; name: 夜市
+; name_en: Night Market
+; par: 44
+; rating: 1246
+; dark: 2
+; solution: RDDRRUULRDDRRRLDDRRUULLLLDDLLULURRRRRRRUDDRU
+###########
+#@Rr #  R #
+#.L# # # .#
+#$$r      #
+#  # # #  #
+#    #    #
+###########
+---
+; level: 11-3
+; name: 借光
+; name_en: Borrowed Light
+; par: 32
+; rating: 1248
+; dark: 2
+; solution: RDDLDUULLDRDRUDDLLLLDLUUUURRRDRU
+###########
+# L. # .@ #
+#    |$ . #
+#    #  $ #
+##  ###$$##
+ #      p#
+ #   #   #
+ #########
+---
+; level: 11-4
+; name: 夜雪
+; name_en: Snow at Night
+; par: 44
+; rating: 1256
+; dark: 2
+; solution: LLUURDRURULDLLURRDRDDLURUUULRRDLLULDDLDRRDRU
+###########
+#  ..# .  #
+#   ~~~   #
+#  ~~~~~$ #
+# $ ~~~   #
+#   @#$   #
+##     L$##
+ #########
+---
+; level: 11-5
+; name: 挑灯
+; name_en: Trimming the Wick
+; par: 47
+; rating: 1258
+; dark: 2
+; solution: ULRDLDLLURLDLLLUUURURRRDDDURRDLDLLURURDLLDDLLUR
+   #####
+ ###   ###
+##       ##
+# #  #  # #
+#   ### $$#
+#    #  $@#
+##.  L.$.##
+ ###   ###
+   #####
+---
+; level: 11-6
+; name: 守夜
+; name_en: Night Watch
+; par: 45
+; rating: 1260
+; dark: 2
+; solution: RLDRRRRDUURRDDDLLLRRRUULULDDLLDLLULURRRRDDRUU
+###########
+# @$.#.   #
+#L$$     L#
+#  #  $#  #
+##     . ##
+ ## .#  ##
+  #######
+---
+; level: 12-1
 ; name: 龙卷
 ; name_en: Twister
 ; par: 41
@@ -844,7 +1017,7 @@
   ##   ##
    #####
 ---
-; level: 10-3
+; level: 12-2
 ; name: 回廊
 ; name_en: Merry-go-round
 ; par: 60
@@ -860,7 +1033,7 @@
 #^        #
 ###########
 ---
-; level: 10-4
+; level: 12-3
 ; name: 鱼跃
 ; name_en: Leaping Fish
 ; par: 48
@@ -874,7 +1047,7 @@
  ##.  $ ##  ##
   #######
 ---
-; level: 10-5
+; level: 12-4
 ; name: 风车
 ; name_en: Pinwheel
 ; par: 46
@@ -890,7 +1063,7 @@
 ######    #
      ######
 ---
-; level: 10-6
+; level: 12-5
 ; name: 风筝
 ; name_en: Kite
 ; par: 41
@@ -906,21 +1079,38 @@
  ##     ##
   #######
 ---
-; level: 11-1
-; name: 应门
-; name_en: Knock Knock
-; par: 44
-; rating: 1306
-; solution: ULUURDRDLUURRRRDRDRRULULDULLLLDLLURRRRLLDDRU
- ###   ###
-## ##### ##
-# $ .|.   #
-#  $ #  $ #
-#p$  # .  #
-##@##### ##
- ###   ###
+; level: 12-6
+; name: 顺风
+; name_en: Tailwind
+; par: 62
+; rating: 1308
+; solution: LLLLLUUUULLLDDRULURRRRRRRLLDDLDDLLUUULLDDRUUURRRRRRLDDLDDLLUUU
+ ###########
+## .     ..##
+# $$# > #   #
+#   #   #   #
+#  $# < #   #
+##   $    @##
+ ###########
 ---
-; level: 11-2
+; level: 13-1
+; name: 钥匙孔
+; name_en: Keyhole
+; par: 45
+; rating: 1310
+; solution: RRURDRDDLLURLDDDRDDLUUUURUULLDLDRURDRRULLDDDD
+  #####
+ ##   ##
+##@$  .##
+# $.  p #
+##   $ ##
+ ###|###
+  # $ #
+ ##   ##
+ #  .  #
+ #######
+---
+; level: 13-2
 ; name: 四合院
 ; name_en: Courtyard
 ; par: 42
@@ -936,7 +1126,7 @@
 #         #
 ###########
 ---
-; level: 11-3
+; level: 13-3
 ; name: 滑轨门
 ; name_en: Sliding Door
 ; par: 56
@@ -951,24 +1141,21 @@
 ##  ~~~  ##
  #########
 ---
-; level: 11-4
-; name: 钥匙孔
-; name_en: Keyhole
-; par: 44
+; level: 13-4
+; name: 应门
+; name_en: Knock Knock
+; par: 59
 ; rating: 1346
-; solution: LRUULDLDRRRRLLLDRDDRDDLUUUUURRDLUULDLUDRDDDD
-  #####
- ##.  ##
-## $   ##
-#  $@  p#
-##. $  ##
- ###|###
-  # $ #
- ##   ##
- #  .  #
- #######
+; solution: RLULLLLDDRRULURRRDRDRRULULRDDLLURULRRDRDLULLULLLDDLLURURRDL
+ ###   ###
+##.##### ##
+#    |    #
+# .$$#@$p$#
+#    # .  #
+## ##### ##
+ ###   ###
 ---
-; level: 11-5
+; level: 13-5
 ; name: 宫灯
 ; name_en: Palace Lamp
 ; par: 73
@@ -985,7 +1172,7 @@
  ###   ###
    #####
 ---
-; level: 11-6
+; level: 13-6
 ; name: 城楼
 ; name_en: Gatehouse
 ; par: 41
@@ -1001,7 +1188,7 @@
 #    #    #
 ###########
 ---
-; level: 12-1
+; level: 14-1
 ; name: 山谷
 ; name_en: Valley
 ; par: 47
@@ -1016,7 +1203,7 @@
  ##  #  ##
   #######
 ---
-; level: 12-2
+; level: 14-2
 ; name: 回响
 ; name_en: Echo
 ; par: 65
@@ -1030,7 +1217,7 @@
 ##   #   ##
  #########
 ---
-; level: 12-3
+; level: 14-3
 ; name: 昨日之我
 ; name_en: Yesterday's Me
 ; par: 49
@@ -1046,7 +1233,7 @@
 #.  p#   .#
 ###########
 ---
-; level: 12-4
+; level: 14-4
 ; name: 一唱一和
 ; name_en: Call and Response
 ; par: 62
@@ -1061,7 +1248,7 @@
 ##   # . ##
  #########
 ---
-; level: 12-5
+; level: 14-5
 ; name: 空谷足音
 ; name_en: Footfalls
 ; par: 53
@@ -1077,7 +1264,7 @@
 ##   #   ##
 ###########
 ---
-; level: 12-6
+; level: 14-6
 ; name: 余音绕梁
 ; name_en: Lingering Note
 ; par: 61
@@ -1094,7 +1281,7 @@
 ##   #   ##
  #########
 ---
-; level: 13-1
+; level: 15-1
 ; name: 百叶窗
 ; name_en: Shutters
 ; par: 64
@@ -1110,7 +1297,7 @@
 #       $ #
 ###########
 ---
-; level: 13-2
+; level: 15-2
 ; name: 琴键
 ; name_en: Piano Keys
 ; par: 78
@@ -1124,7 +1311,7 @@
 #         #
 ###########
 ---
-; level: 13-3
+; level: 15-3
 ; name: 翻书
 ; name_en: Open Book
 ; par: 59
@@ -1140,7 +1327,7 @@
 # B  #    #
 ###########
 ---
-; level: 13-4
+; level: 15-4
 ; name: 水闸
 ; name_en: Floodgate
 ; par: 72
@@ -1156,7 +1343,7 @@
  #B   @B #
  #########
 ---
-; level: 13-5
+; level: 15-5
 ; name: 跷跷板
 ; name_en: Seesaw
 ; par: 59
@@ -1170,7 +1357,7 @@
 ##  #####  ##
  ####   ####
 ---
-; level: 13-6
+; level: 15-6
 ; name: 屏风
 ; name_en: Folding Screen
 ; par: 69
@@ -1184,22 +1371,7 @@
 #   #   #   #
 #############
 ---
-; level: 14-1
-; name: 风雪夜
-; name_en: Snowy Night
-; par: 72
-; rating: 1508
-; solution: RRRDLLULDDDLDRRRURRRDLLLLULDDDLDRRDRURULLURRRDLLLLULDDDRDDLURULDDRRULDLU
-###########
-#@  ~~~   #
-#  $~~~ $ #
-##v#~~~#^##
-#. .~~~.$ #
-#   ~~~ $ #
-##  ~~~  ##
- #########
----
-; level: 14-2
+; level: 16-1
 ; name: 冰火两重天
 ; name_en: Ice and Fire
 ; par: 56
@@ -1214,7 +1386,7 @@
 #   ~~~   #
 ###########
 ---
-; level: 14-3
+; level: 16-2
 ; name: 借道
 ; name_en: Detour
 ; par: 57
@@ -1230,7 +1402,23 @@
 # p     . #
 ###########
 ---
-; level: 14-4
+; level: 16-3
+; name: 风雪夜
+; name_en: Snowy Night
+; par: 67
+; rating: 1528
+; dark: 2
+; solution: LDLLDLURRUULLLDDRLLDRRRURULDLURRDRUULLULRRRDLULLLDDRRRDRUUULURLLLDR
+###########
+#.  ~~~  .#
+#   ~~~.  #
+##v#~~~#^##
+# $ ~~~$ @#
+# L$~~~ L #
+## $~~~  ##
+ #########
+---
+; level: 16-4
 ; name: 偷天换日
 ; name_en: Sleight of Hand
 ; par: 60
@@ -1244,7 +1432,7 @@
 ##.  ## ##  .##
  #####   #####
 ---
-; level: 14-5
+; level: 16-5
 ; name: 纸鸢
 ; name_en: Paper Kite
 ; par: 64
@@ -1262,7 +1450,7 @@
    ## ##
     ###
 ---
-; level: 14-6
+; level: 16-6
 ; name: 走马灯
 ; name_en: Revolving Lantern
 ; par: 75
@@ -1278,23 +1466,7 @@
  ###   ###
    #####
 ---
-; level: 15-1
-; name: 穿堂风
-; name_en: Draught
-; par: 72
-; rating: 1618
-; solution: LLUURDUUULURRRRRRURDDDDRDLDLULLLULRDDLULUUULURDDDDRRULDLUUULUURDRRRRRURD
-###########
-#    #    #
-# $  >    #
-# .  #  . #
-##|#####|##
-# $  # .  #
-# $  <$   #
-# p@ #    #
-###########
----
-; level: 15-2
+; level: 17-1
 ; name: 万花筒
 ; name_en: Kaleidoscope
 ; par: 72
@@ -1310,7 +1482,7 @@
  ## .#  ##
   #######
 ---
-; level: 15-3
+; level: 17-2
 ; name: 双面绣
 ; name_en: Two-sided Silk
 ; par: 85
@@ -1326,7 +1498,7 @@
 #      B  #
 ###########
 ---
-; level: 15-4
+; level: 17-3
 ; name: 镜中奇遇
 ; name_en: Through the Mirror
 ; par: 29
@@ -1341,7 +1513,23 @@
 ##   ## ##   ##
  #####   #####
 ---
-; level: 15-5
+; level: 17-4
+; name: 珠联璧合
+; name_en: Perfect Match
+; par: 80
+; rating: 1660
+; solution: RURURRDRRUUUULLgDDDDLLULURRRRURDDDDLDDLUURRRDLLULUUDLLUURRDDDRDLLLLDLUUUULUURDRDL
+###########
+# $. # .  #
+#    |$   #
+#.   #$   #
+## #$  # ##
+#  G #    #
+# @  <p   #
+#    #    #
+###########
+---
+; level: 17-5
 ; name: 连环计
 ; name_en: Chain of Schemes
 ; par: 56
@@ -1357,7 +1545,7 @@
 #B   #    #
 ###########
 ---
-; level: 15-6
+; level: 17-6
 ; name: 方寸
 ; name_en: Fangcun
 ; par: 88

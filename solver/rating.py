@@ -14,6 +14,7 @@ What does matter is counted instead:
                 tries first
     uses        glides, pits, turned flaps, items: things to foresee
     par         length, with little weight; walking is not thinking
+    night       a flat extra when most of the board is dark at first
 
 A push counts ten, so a rating of 900 is as hard as ninety pushes in a row.
 
@@ -29,43 +30,60 @@ from ..core.rules import step_game, legal_actions
 from .deadlock import DeadlockTable, INF
 
 
+NIGHT = 160
+
+
+def moved(st, nxt):
+    """[(cells left, cells entered)], one entry for every box or glued pair
+    that moved.  Nothing entered: it went down a pit."""
+    if st.boxes == nxt.boxes:
+        return []
+    old = [p for p in st.glue if p not in nxt.glue]
+    new = [p for p in nxt.glue if p not in st.glue]
+    out = [(p, new[k] if k < len(new) else ()) for k, p in enumerate(old)]
+    gone = st.boxes.difference(nxt.boxes, *old)
+    come = sorted(nxt.boxes.difference(st.boxes, *new))
+    for k, src in enumerate(sorted(gone)):
+        out.append(((src,), (come[k],) if k < len(come) else ()))
+    return out
+
+
 class Measure(object):
 
     def __init__(self, board, actions, cost):
         self.par = cost
         self.pushes = self.switches = self.odd = self.uses = 0
-        tables = DeadlockTable(board).push_tables()
+        dl = DeadlockTable(board)
 
-        def far(goals):
-            return lambda c: min([tables[g].get(c, INF) for g in goals]
-                                 or [INF])
+        def far(red, cells):
+            goals = [g for g in board.goals if (g in board.red_goals) == red]
+            tables = dl.loose_tables() if len(cells) > 1 else dl.push_tables()
+            return sum(min([tables[g].get(c, INF) for g in goals] or [INF])
+                       for c in cells)
 
-        away = {False: far(board.goals - board.red_goals),
-                True: far(board.red_goals)}
-        st, last = board.start_state, None
+        st, last = board.start_state, ()
         for action in actions:
             nxt = step_game(board, st, action)
             if nxt is None:
                 raise ValueError('illegal action %r' % (action,))
             self.uses += action[0] != 'move'
             self.uses += nxt.flip != st.flip
-            gone = sorted(st.boxes - nxt.boxes)
-            come = sorted(nxt.boxes - st.boxes)
-            for k, src in enumerate(gone):
-                dst = come[k] if k < len(come) else None
+            for src, dst in moved(st, nxt):
                 self.pushes += 1
-                self.switches += src != last
+                self.switches += not last or not set(last) <= set(src)
                 last = dst
-                if dst is None:
+                if not dst:
                     self.uses += 1
                     continue
-                table = away[src in st.red]
-                self.odd += table(dst) > table(src)
-                self.uses += (dst in board.ice or dst in board.portals
-                              or dst in board.wind)
+                red = min(src) in st.red
+                self.odd += far(red, dst) > far(red, src)
+                self.uses += (min(dst) in board.ice or
+                              len(dst) == 1 and (dst[0] in board.portals
+                                                 or dst[0] in board.wind))
             st = nxt
         self.rating = (10 * self.pushes + 40 * self.switches + 60 * self.odd
-                       + 20 * self.uses + 4 * self.par)
+                       + 20 * self.uses + 4 * self.par
+                       + NIGHT * bool(board.dark))
 
 
 def measure(board, actions, cost):
@@ -83,7 +101,7 @@ def at_a_glance(board, max_nodes=600000):
     if start.twin >= 0 or (board.echo_pads and board.echo_limit):
         return False
     dead = DeadlockTable(board).is_dead
-    first = (start, None, frozenset())
+    first = (start, frozenset(), frozenset())
     seen, stack = {first}, [first]
     while stack:
         st, cur, nailed = stack.pop()
@@ -93,19 +111,18 @@ def at_a_glance(board, max_nodes=600000):
             return None
         for _, nxt in legal_actions(board, st):
             key = (nxt, cur, nailed)
-            gone = st.boxes - nxt.boxes
-            if gone:
-                src = min(gone)
-                if src in nailed:
+            step = moved(st, nxt)
+            if step:
+                src, dst = step[0]
+                if not nailed.isdisjoint(src):
                     continue
-                come = nxt.boxes - st.boxes
                 left = nailed
-                if cur is not None and src != cur:
-                    left = nailed | {cur}
+                if not cur.issubset(src):
+                    left = nailed | cur
                     # whatever is still open has to be done by the others
                     if len(board.goals - left) > len(nxt.boxes - left):
                         continue
-                key = (nxt, min(come) if come else None, left)
+                key = (nxt, frozenset(dst), left)
             if key in seen or dead(nxt):
                 continue
             seen.add(key)

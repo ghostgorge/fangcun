@@ -690,6 +690,64 @@ def icon(name, s):
                          ((s * .745, u - s * .035), (s * .745, u + s * .035))):
                 c.line((250, 244, 226), a, b, s * .035)
         c.poly((250, 244, 226), star_points(m, m, s * .13, .45, 4))
+    elif name == 'glue':                    # paste pot with its brush
+        c.line((176, 116, 66), (s * .62, s * .34), (s * .86, s * .06),
+               s * .075)
+        c.poly(HONEY, [(s * .50, s * .30), (s * .66, s * .40),
+                       (s * .52, s * .52), (s * .42, s * .44)])
+        c.rect((92, 134, 190), s * .16, s * .46, s * .62, s * .42, s * .16)
+        c.rect((244, 246, 248), s * .16, s * .55, s * .62, s * .22, s * .02)
+        for q in range(3):
+            c.petal((92, 134, 190), s * (.31 + .16 * q), s * .75,
+                    -math.pi / 2, s * .16, s * .12)
+        c.ellipse((70, 106, 160), s * .47, s * .47, s * .31, s * .085)
+        c.ellipse(HONEY, s * .47, s * .465, s * .26, s * .06)
+        c.rect(HONEY, s * .24, s * .46, s * .10, s * .20, s * .05)
+    elif name == 'lamp':                    # lantern on a hook
+        c.arc(ink, m, s * .16, s * .09, math.pi, 2 * math.pi, s * .045)
+        c.rect(AMBER, s * .34, s * .17, s * .32, s * .08, s * .03)
+        c.ellipse(RED, m, s * .47, s * .33, s * .235)
+        c.ellipse((255, 176, 92), m, s * .47, s * .21, s * .235)
+        c.ellipse((255, 232, 150), m, s * .47, s * .09, s * .235)
+        c.rect(AMBER, s * .34, s * .68, s * .32, s * .08, s * .03)
+        for q in (-1, 0, 1):
+            c.line(AMBER, (m + q * s * .08, s * .76),
+                   (m + q * s * .08, s * (.90 if q else .95)), s * .04)
+    elif name == 'pencil':
+        c.poly((246, 172, 48), [(s * .62, s * .12), (s * .86, s * .36),
+                                (s * .38, s * .84), (s * .14, s * .60)])
+        c.poly((255, 226, 190), [(s * .14, s * .60), (s * .38, s * .84),
+                                 (s * .08, s * .92)])
+        c.poly(ink, [(s * .14, s * .78), (s * .22, s * .87), (s * .08, s * .92)])
+        c.line((222, 72, 68), (s * .66, s * .16), (s * .82, s * .32), s * .10)
+    elif name == 'eraser':
+        c.poly((240, 150, 150), [(s * .52, s * .14), (s * .90, s * .44),
+                                 (s * .66, s * .72), (s * .28, s * .42)])
+        c.poly((250, 246, 238), [(s * .28, s * .42), (s * .66, s * .72),
+                                 (s * .50, s * .88), (s * .12, s * .60)])
+        c.line(ink, (s * .30, s * .93), (s * .92, s * .93), s * .05)
+    elif name == 'copy':
+        c.rect(ink, s * .30, s * .12, s * .50, s * .58, s * .08, s * .08)
+        c.rect(ink, s * .16, s * .30, s * .50, s * .58, s * .08)
+    elif name == 'share':
+        c.line(ink, (s * .28, s * .52), (s * .72, s * .26), s * .08)
+        c.line(ink, (s * .28, s * .52), (s * .72, s * .78), s * .08)
+        for x, y in ((.26, .52), (.74, .25), (.74, .79)):
+            c.circle(ink, s * x, s * y, s * .135)
+    elif name == 'paste':
+        c.rect(ink, s * .18, s * .16, s * .64, s * .72, s * .08, s * .08)
+        c.rect(ink, s * .36, s * .08, s * .28, s * .16, s * .05)
+        c.line(ink, (m, s * .36), (m, s * .66), s * .08)
+        c.poly(ink, [(m - s * .15, s * .56), (m + s * .15, s * .56),
+                     (m, s * .76)])
+    elif name == 'bin':
+        c.rect(ink, s * .16, s * .20, s * .68, s * .09, s * .04)
+        c.rect(ink, s * .40, s * .11, s * .20, s * .10, s * .03)
+        c.poly(ink, [(s * .23, s * .35), (s * .77, s * .35), (s * .70, s * .90),
+                     (s * .30, s * .90)])
+    elif name == 'moon':
+        c.circle((255, 226, 148), m, m, s * .34)
+        c.circle((74, 62, 104), m + s * .15, m - s * .09, s * .27)
     elif name == 'redo':
         c.arc(ink, m - s * .02, m + s * .04, s * .25, math.pi * .45,
               math.pi * 1.85, s * .10)
@@ -737,9 +795,52 @@ def icon(name, s):
         c.line(ink, (m, s * .62), (m, s * .74), s * .05)
     out = c.done()
     if name in ('pull', 'bomb', 'anchor', 'swap', 'fan', 'dye', 'patch',
-                'hint', 'lock', 'knot'):
+                'glue', 'lamp', 'hint', 'lock', 'knot'):
         out = bordered(out, max(1, s * .035))
     return out
+
+
+HONEY = (255, 224, 150)
+
+
+@cached
+def strap(t, upright):
+    """The strip of pasted paper that holds two boxes together."""
+    a, b = t * .56, t * .23
+    c = Canvas(int(a), int(b), base=HONEY)
+    n = 4                                  # pinked ends
+    left = [(a * (.02 if k % 2 else .11), b * (.06 + .88 * k / (2.0 * n)))
+            for k in range(2 * n + 1)]
+    c.poly(HONEY, left + [(a - x, y) for x, y in reversed(left)])
+    for y in (.27, .73):
+        c.line((226, 132, 72), (a * .17, b * y), (a * .83, b * y),
+               max(1, t * .022))
+    for k in range(3):
+        c.poly((222, 72, 68), star_points(a * (.32 + .18 * k), b * .5,
+                                          b * .17, .45, 4))
+    out = bordered(c.done(), max(1, t * .018), (128, 78, 44))
+    return pygame.transform.rotate(out, 90) if upright else out
+
+
+@cached
+def lamp_post(t):
+    """A lantern hung up on the board, on a bent bamboo stick."""
+    w, h = int(t * .62), int(t * 1.24)
+    c = Canvas(w, h, base=CREAM)
+    wood = (150, 104, 62)
+    c.curve(wood, [(w * .86, h * .97), (w * .84, h * .50), (w * .74, h * .16),
+                   (w * .40, h * .08)], t * .06)
+    c.line(wood, (w * .40, h * .08), (w * .40, h * .20), t * .025)
+    m, y = w * .40, h * .42
+    c.rect(AMBER, m - t * .11, h * .19, t * .22, t * .06, t * .02)
+    c.ellipse(RED, m, y, t * .22, t * .21)
+    c.ellipse((255, 176, 92), m, y, t * .15, t * .21)
+    c.ellipse((255, 236, 164), m, y, t * .07, t * .21)
+    c.rect(AMBER, m - t * .11, y + t * .19, t * .22, t * .06, t * .02)
+    for q in (-1, 0, 1):
+        c.line(AMBER, (m + q * t * .05, y + t * .25),
+               (m + q * t * .05, y + t * (.38 if q else .43)), t * .028)
+    return bordered(c.done(), max(1, t * .024))
 
 
 @cached
@@ -779,6 +880,11 @@ def flake(kind, s, frame):
             dx, dy = math.cos(b) * s * .42, math.sin(b) * s * .42
             c.line((255, 255, 255), (m - dx, m - dy), (m + dx, m + dy),
                    s * .11)
+    elif kind == 'firefly':
+        k = .5 + .5 * math.sin(a)
+        for q in range(4, 0, -1):
+            c.circle((236, 240, 140, int(26 + 34 * k)), m, m, s * .11 * q)
+        c.circle((255, 252, 200), m, m, s * .09)
     elif kind == 'star':
         r = s * (.26 + .2 * abs(math.sin(a / 2)))
         c.poly((255, 226, 148), star_points(m, m, r, .4, 4))

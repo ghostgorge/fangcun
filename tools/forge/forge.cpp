@@ -33,9 +33,10 @@ typedef pair<int, int> pair_t;
 
 static const u8 NONE = 255;
 enum { UP, DOWN, LEFT, RIGHT };
-enum { PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH, ITEMS };
-static const char ITEM_CH[] = "HSAXNDK";
-enum { A_PULL = 4, A_CUT = 8, A_SWAP = 12, A_FAN = 16, A_DYE = 20, A_PATCH = 24, A_PIN = 28, A_TAPE = 29 };
+// Lanterns are missing on purpose: light changes nothing for a solver.
+enum { PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH, GLUE, ITEMS };
+static const char ITEM_CH[] = "HSAXNDKG";
+enum { A_PULL = 4, A_CUT = 8, A_SWAP = 12, A_FAN = 16, A_DYE = 20, A_PATCH = 24, A_GLUE = 28, A_PIN = 32, A_TAPE = 33 };
 static inline int opp(int d) { return d ^ 1; }
 static inline int mir(int d) { return d >= LEFT ? d ^ 1 : d; }
 
@@ -44,21 +45,22 @@ struct Level {
   vector<u8> solid, voidc, frame, goal, redgoal, deep, ice, plate, door, pad;
   vector<u8> portal, wind, loot, spec;   // NONE = absent; spec: bit number
   vector<u8> flap;                       // flip value in which it stands
-  int nspec = 0, echoLimit = 0, nplates = 0;
+  int nspec = 0, echoLimit = 0, nplates = 0, dark = 0;
   vector<u8> goals, plates, lootCells, buttons;
 };
 
-static const int MAXB = 9, MAXR = 9, MAXQ = 5, MAXC = 3;
+static const int MAXB = 9, MAXR = 9, MAXQ = 5, MAXC = 3, MAXG = 2;
 struct State {
   u8 player, twin, echo, anchor;
   u8 items[ITEMS], flip;
-  u8 nb, nr, nq, nc;
+  u8 nb, nr, nq, nc, ng;
   u8 box[MAXB], red[MAXR], q[MAXQ], cut[MAXC];
-  uint16_t loot;
+  u8 glue[MAXG][2];                      // pairs of boxes, (low, high)
+  uint16_t loot, blank;
   u32 pits, half, thin;
   bool operator==(const State& o) const { return !memcmp(this, &o, sizeof o); }
 };
-static_assert(sizeof(State) == 56, "State must have no hidden padding");
+static_assert(sizeof(State) == 64, "State must have no hidden padding");
 
 static inline u64 hashState(const State& s) {
   u64 h = 1469598103934665603ULL, w;
@@ -95,6 +97,26 @@ static void relocate(State& s, int from, int to) {
   if (to == NONE) { a[k] = a[*n - 1]; a[*n - 1] = 0; (*n)--; }
   else a[k] = to;
   sortList(a, *n);
+}
+static inline int mateOf(const State& s, int c) {
+  for (int i = 0; i < s.ng; i++) {
+    if (s.glue[i][0] == c) return s.glue[i][1];
+    if (s.glue[i][1] == c) return s.glue[i][0];
+  }
+  return -1;
+}
+static void addGlue(State& s, int a, int b) {
+  s.glue[s.ng][0] = min(a, b); s.glue[s.ng++][1] = max(a, b);
+  sort((pair<u8, u8>*)s.glue, (pair<u8, u8>*)s.glue + s.ng);
+}
+static void dropGlue(State& s, int c) {
+  for (int i = 0; i < s.ng; i++)
+    if (s.glue[i][0] == c || s.glue[i][1] == c) {
+      s.ng--;
+      for (int j = 0; j < 2; j++) { s.glue[i][j] = s.glue[s.ng][j]; s.glue[s.ng][j] = 0; }
+      sort((pair<u8, u8>*)s.glue, (pair<u8, u8>*)s.glue + s.ng);
+      return;
+    }
 }
 static inline bool doorOpen(const Level& L, const State& s) {
   if (!L.nplates) return true;
@@ -158,6 +180,59 @@ static int glide(const Level& L, State& s, int start, int dir, int mover,
   }
   return moved ? pos : -1;
 }
+// Can a glued pair stand on (a, b), coming from (p, q)?
+static bool pairFits(const Level& L, const State& s, int p, int q, int a, int b, int skip = -1) {
+  for (int c : {a, b}) {
+    if (c == p || c == q || c == skip) continue;
+    if (blocked(L, s, c) || hasBox(s, c) || bodyAt(s, c, B_BOX)) return false;
+  }
+  return true;
+}
+static void movePairTo(State& s, int p, int q, int a, int b) {
+  bool rp = hasRed(s, p), rq = hasRed(s, q);
+  dropGlue(s, p);
+  relocate(s, p, NONE); relocate(s, q, NONE);
+  if (a == NONE) return;
+  for (int k = 0; k < 2; k++) {
+    u8* l = (k ? rq : rp) ? s.red : s.box; u8& n = (k ? rq : rp) ? s.nr : s.nb;
+    l[n++] = k ? b : a; sortList(l, n);
+  }
+  addGlue(s, a, b);
+}
+static void dropInto(const Level& L, State& s, int c) {
+  u32 bit = 1u << L.spec[c];
+  if (L.deep[c] && !(s.half & bit)) s.half |= bit;
+  else { s.pits &= ~bit; s.half &= ~bit; }
+}
+static bool shovePair(const Level& L, State& s, int p, int q, int dir, bool blown) {
+  int a = p, b = q; bool sunk = false;
+  // Doors and flaps are judged with the pair where it was; its own old cells
+  // are the only ones that become free on the way.
+  while (!sunk) {
+    int c = a + L.D[dir], d = b + L.D[dir]; bool fits = true;
+    for (int x : {c, d}) {
+      if (x == a || x == b) continue;
+      if (blocked(L, s, x) || (x != p && x != q && hasBox(s, x)) || bodyAt(s, x, B_BOX)) fits = false;
+    }
+    if (!fits) break;
+    a = c; b = d;
+    sunk = pitAt(L, s, a) && pitAt(L, s, b);
+    if (!blown && !(L.ice[a] && L.ice[b])) break;
+  }
+  if (a == p) return false;
+  if (sunk) { dropInto(L, s, a); dropInto(L, s, b); movePairTo(s, p, q, NONE, NONE); }
+  else movePairTo(s, p, q, a, b);
+  return true;
+}
+// Set the box at c moving.
+static bool shove(const Level& L, State& s, int c, int dir, bool blown = false) {
+  int m = mateOf(s, c);
+  if (m >= 0) return shovePair(L, s, c, m, dir, blown);
+  int r = glide(L, s, c, dir, B_BOX, false, c, blown);
+  if (r == -1) return false;
+  relocate(s, c, r == -2 ? NONE : r);
+  return true;
+}
 static bool tryMove(const Level& L, State& s, int dir, int who) {
   int origin = body(s, who);
   if (origin == NONE) return false;
@@ -169,9 +244,7 @@ static bool tryMove(const Level& L, State& s, int dir, int who) {
     return true;
   }
   if (L.wind[ahead] != NONE && L.wind[ahead] == opp(dir)) return false;
-  int r = glide(L, s, ahead, dir, B_BOX, false, ahead);
-  if (r == -1) return false;
-  relocate(s, ahead, r == -2 ? NONE : r);
+  if (!shove(L, s, ahead, dir)) return false;
   int land = ahead, out = portalOut(L, s, land, who, -9);
   if (out >= 0) land = out;
   if (L.wind[land] != NONE) land = glide(L, s, land, L.wind[land], who, true, -9);
@@ -233,7 +306,12 @@ static bool act(const Level& L, State& s, int a, bool taping = false) {
     int back = s.player + L.D[opp(d)], front = s.player + L.D[d];
     if (!hasBox(s, back) || blocked(L, s, front) || hasBox(s, front) || pitAt(L, s, front)) return false;
     if (bodyAt(s, front, B_PLAYER) || (L.wind[front] != NONE && L.wind[front] == opp(d))) return false;
-    relocate(s, back, s.player);
+    int m = mateOf(s, back);
+    if (m >= 0) {
+      int to = m + L.D[d];
+      if (!pairFits(L, s, back, m, s.player, to, s.player)) return false;
+      movePairTo(s, back, m, s.player, to);
+    } else relocate(s, back, s.player);
     s.player = front; s.items[PULL]--;
   } else if (a < 12) {
     int t = s.player + L.D[d];
@@ -241,14 +319,12 @@ static bool act(const Level& L, State& s, int a, bool taping = false) {
     s.cut[s.nc++] = t; sortList(s.cut, s.nc); s.items[BOMB]--;
   } else if (a < 16) {
     int p = s.items[SWAP] ? inSight(L, s, d) : -1;
-    if (p < 0) return false;
+    if (p < 0 || mateOf(s, p) >= 0) return false;
     relocate(s, p, s.player); s.player = p; s.items[SWAP]--;
   } else if (a < 20) {
     int p = s.items[FAN] ? inSight(L, s, d) : -1;
-    if (p < 0) return false;
-    int r = glide(L, s, p, d, B_BOX, false, p, true);
-    if (r == -1) return false;
-    relocate(s, p, r == -2 ? NONE : r); s.items[FAN]--;
+    if (p < 0 || !shove(L, s, p, d, true)) return false;
+    s.items[FAN]--;
   } else if (a < 24) {
     int p = s.player + L.D[d];
     if (!s.items[DYE] || !hasBox(s, p)) return false;
@@ -259,11 +335,14 @@ static bool act(const Level& L, State& s, int a, bool taping = false) {
     s.items[DYE]--;
   } else if (a < 28) {
     int p = s.player + L.D[d];
-    if (!s.items[PATCH] || !pitAt(L, s, p)) return false;
-    u32 bit = 1u << L.spec[p];
-    if (L.deep[p] && !(s.half & bit)) s.half |= bit;
-    else { s.pits &= ~bit; s.half &= ~bit; }
+    if (!s.items[PATCH] || !pitAt(L, s, p) || hasBox(s, p)) return false;
+    dropInto(L, s, p);
     s.items[PATCH]--;
+  } else if (a < 32) {
+    int p = s.player + L.D[d], q = p + L.D[d];
+    if (!s.items[GLUE] || !hasBox(s, p) || !hasBox(s, q) || s.ng == MAXG) return false;
+    if (mateOf(s, p) >= 0 || mateOf(s, q) >= 0) return false;
+    addGlue(s, p, q); s.items[GLUE]--;
   } else {
     if (s.anchor == NONE) {
       if (!s.items[ANCHOR]) return false;
@@ -304,7 +383,7 @@ static void tapes(const Level& L, const State& s, vector<vector<u8>>& out) {
 // ---------------------------------------------------------------- parsing
 
 typedef vector<string> Grid;
-struct Meta { int items[ITEMS] = {0}; int echo = 0; };
+struct Meta { int items[ITEMS] = {0}; int echo = 0, dark = 0; };
 
 static bool in(char c, const char* set) { return c && strchr(set, c); }
 
@@ -381,7 +460,7 @@ static bool build(const Grid& g, const Meta& m, Level& L, State& s) {
   if (s.nr + s.nb > MAXB || s.nr + s.nb < rg + pg) return false;
   if (max(0, rg - s.nr) + max(0, pg - s.nb) > dyes) return false;
   for (int i = 0; i < ITEMS; i++) s.items[i] = m.items[i];
-  L.echoLimit = min(m.echo, MAXQ);
+  L.echoLimit = min(m.echo, MAXQ); L.dark = m.dark;
   return true;
 }
 
@@ -431,7 +510,9 @@ struct Search {
 // graph solver/deadlock.py uses: doors open, pits filled, glides free.
 // Unreached cells (INF) are places no box of that colour can come back from.
 static const int FAR = 9999;
-static void pushTable(const Level& L, bool red, vector<int>& d, const State* cuts = nullptr, bool anyCut = false) {
+// `loose`: for a glued box, which its mate can drag along: no pusher needed,
+// and pinwheels and portals mean nothing to it.
+static void pushTable(const Level& L, bool red, vector<int>& d, const State* cuts = nullptr, bool anyCut = false, bool loose = false) {
   auto solid = [&](int c) {
     if (!L.solid[c]) return false;
     if (cuts && !isWall(L, *cuts, c)) return false;
@@ -444,14 +525,14 @@ static void pushTable(const Level& L, bool red, vector<int>& d, const State* cut
     while (!now.empty()) {
       int c = now.back(); now.pop_back();
       if (d[c] < cost) continue;
-      int lands[2] = {c, L.portal[c] == NONE ? -1 : L.portal[c]};
+      int lands[2] = {c, loose || L.portal[c] == NONE ? -1 : L.portal[c]};
       for (int land : lands) if (land >= 0)
         for (int k = 0; k < 4; k++) {
-          if (L.wind[land] != NONE && L.wind[land] == opp(k)) continue;
+          if (!loose && L.wind[land] != NONE && L.wind[land] == opp(k)) continue;
           int p = land - L.D[k];
           if (solid(p)) continue;
-          bool carried = L.wind[p] != NONE && L.wind[p] == k;
-          if (!carried && solid(p - L.D[k])) continue;
+          bool carried = !loose && L.wind[p] != NONE && L.wind[p] == k;
+          if (!loose && !carried && solid(p - L.D[k])) continue;
           int step = carried || L.ice[p] ? 0 : 1;
           if (cost + step < d[p]) { d[p] = cost + step; (step ? later : now).push_back(p); }
         }
@@ -462,32 +543,58 @@ static void pushTable(const Level& L, bool red, vector<int>& d, const State* cut
 
 // What a solution asks of the player, read off the solution itself.  Mirrors
 // solver/rating.py, which is where the numbers are explained.
+struct Shift { int a, b, c, d; };        // cells left (a, b), cells entered (c, d)
+static vector<Shift> moved(const Level& L, const State& s, const State& n) {
+  vector<Shift> out;
+  auto lacks = [](const State& t, const u8* g) {
+    for (int i = 0; i < t.ng; i++) if (t.glue[i][0] == g[0] && t.glue[i][1] == g[1]) return false;
+    return true;
+  };
+  auto inside = [](const vector<const u8*>& v, int c) {
+    for (auto g : v) if (g[0] == c || g[1] == c) return true;
+    return false;
+  };
+  vector<const u8*> old, now; vector<int> from, to;
+  for (int i = 0; i < s.ng; i++) if (lacks(n, s.glue[i])) old.push_back(s.glue[i]);
+  for (int i = 0; i < n.ng; i++) if (lacks(s, n.glue[i])) now.push_back(n.glue[i]);
+  auto scan = [&](const State& x, const State& y, const vector<const u8*>& skip, vector<int>& v) {
+    for (int red = 0; red < 2; red++) {
+      const u8* l = red ? x.red : x.box; int k = red ? x.nr : x.nb;
+      for (int i = 0; i < k; i++) if (!hasBox(y, l[i])) v.push_back(l[i]);
+    }
+    if (v.empty()) return false;
+    v.erase(remove_if(v.begin(), v.end(), [&](int c) { return inside(skip, c); }), v.end());
+    sort(v.begin(), v.end());
+    return true;
+  };
+  bool left = scan(s, n, old, from), came = scan(n, s, now, to);
+  if (!left && !came) return out;
+  for (size_t k = 0; k < old.size(); k++)
+    out.push_back({old[k][0], old[k][1], k < now.size() ? now[k][0] : -1, k < now.size() ? now[k][1] : -1});
+  for (size_t k = 0; k < from.size(); k++) out.push_back({from[k], -1, k < to.size() ? to[k] : -1, -1});
+  return out;
+}
 static void measure(const Level& L, const vector<State>& path, vector<int>* dist, Result& R) {
-  int last = -1; vector<u8> seen(L.N, 0);
+  int la = -1, lb = -1; vector<u8> seen(L.N, 0);
   for (size_t i = 1; i < path.size(); i++) {
     const State &a = path[i - 1], &b = path[i];
     if (R.line[i - 1].a >= 4) R.uses++;
     if (a.flip != b.flip) R.uses++;
     seen[b.player] = 1;
-    vector<int> from, to;
-    for (int c = 0; c < L.N; c++) {
-      bool x = hasBox(a, c), y = hasBox(b, c);
-      if (x && !y) from.push_back(c);
-      if (y && !x) to.push_back(c);
-    }
-    for (size_t k = 0; k < from.size(); k++) {
-      int f = from[k], t = k < to.size() ? to[k] : -1;
-      bool red = hasRed(a, f);
+    for (const Shift& m : moved(L, a, b)) {
+      bool red = hasRed(a, m.a), two = m.b >= 0;
+      auto part = [&](int c) { return c < 0 || c == m.a || c == m.b; };
       R.pushes++;
-      if (f != last) R.switches++;
-      last = t;
-      if (t < 0) { R.uses++; continue; }
-      if (dist[red][t] > dist[red][f]) R.odd++;
-      if (L.ice[t] || L.portal[t] != NONE || L.wind[t] != NONE) R.uses++;
+      if (la < 0 || !part(la) || !part(lb)) R.switches++;
+      la = m.c; lb = m.d;
+      if (m.c < 0) { R.uses++; continue; }
+      const vector<int>& t = dist[red + 2 * two];
+      if (min(FAR, t[m.c] + (two ? t[m.d] : 0)) > min(FAR, t[m.a] + (two ? t[m.b] : 0))) R.odd++;
+      if (L.ice[m.c] || (!two && (L.portal[m.c] != NONE || L.wind[m.c] != NONE))) R.uses++;
     }
   }
   for (int c = 0; c < L.N; c++) R.visited += seen[c];
-  R.rating = (10 * R.pushes + 40 * R.switches + 60 * R.odd + 20 * R.uses + 4 * R.par);
+  R.rating = (10 * R.pushes + 40 * R.switches + 60 * R.odd + 20 * R.uses + 4 * R.par + (L.dark ? 160 : 0));
 }
 
 static Result solve(const Level& L, const State& s0, int maxStates, int maxPar = 9999) {
@@ -501,38 +608,47 @@ static Result solve(const Level& L, const State& s0, int maxStates, int maxPar =
     for (u8 c : L.lootCells) anyItem |= L.loot[c] == i;
   }
   bool pair = s0.twin != NONE || L.echoLimit;
-  vector<int> tab[2]; int need[2] = {0, 0};
-  pushTable(L, false, tab[0]); pushTable(L, true, tab[1]);
+  // plain, red; then the same for glued boxes, if there is any glue
+  bool sticky = s0.items[GLUE] || count(L.loot.begin(), L.loot.end(), GLUE);
+  int tabs = sticky ? 4 : 2;
+  vector<int> tab[4]; int need[2] = {0, 0};
+  for (int k = 0; k < tabs; k++) pushTable(L, k & 1, tab[k], nullptr, false, k > 1);
   for (u8 g : L.goals) need[L.redgoal[g]]++;
   // Cutting a wall opens ways, so the tables depend on what was cut; while
   // scissors are left every wall that could go counts as gone.
-  map<u64, array<vector<int>, 2>> opened;
+  map<u64, array<vector<int>, 4>> opened;
   auto tables = [&](const State& s, bool anyCut) -> const vector<int>* {
     if (!s.nc && !anyCut) return tab;
     u64 key = anyCut;
     if (!anyCut) for (int i = 0; i < s.nc; i++) key = key << 8 | s.cut[i];
     auto it = opened.find(key);
     if (it == opened.end()) {
-      it = opened.emplace(key, array<vector<int>, 2>()).first;
-      for (int red = 0; red < 2; red++) pushTable(L, red, it->second[red], anyCut ? nullptr : &s, anyCut);
+      it = opened.emplace(key, array<vector<int>, 4>()).first;
+      for (int k = 0; k < tabs; k++) pushTable(L, k & 1, it->second[k], anyCut ? nullptr : &s, anyCut, k > 1);
     }
     return it->second.data();
   };
-  // Admissible moves left, FAR = dead.  Each use of an item moves or
-  // recolours at most one box; the boxes it never touched have to be pushed
-  // the whole way.  So with W uses left the W dearest boxes are free.
+  // Admissible moves left, FAR = dead.  An item gets hold of one box, or of
+  // two once there is glue; the boxes it never touched have to be pushed the
+  // whole way.  So with W to touch the W dearest boxes are free.  Counted in
+  // half pushes, because a push that moves a pair moves two boxes.
   auto bound = [&](const State& s) {
     int left[ITEMS];
     for (int i = 0; i < ITEMS; i++) left[i] = s.items[i];
     if (s.loot) for (size_t k = 0; k < L.lootCells.size(); k++)
       if (s.loot >> k & 1) left[L.loot[L.lootCells[k]]]++;
-    int wild = left[PULL] + left[SWAP] + left[FAN] + left[DYE];
+    int both = s.ng || left[GLUE] ? 2 : 1;
+    int wild = (left[PULL] + left[FAN]) * both + 2 * left[GLUE] + left[SWAP] + left[DYE];
     if (s.nb + s.nr < need[0] + need[1]) return FAR;
     const vector<int>* t = tables(s, left[BOMB] > 0);
     int v[2 * MAXB], n = 0, total = 0, lack = 0;
     for (int red = 0; red < 2; red++) {
       const u8* a = red ? s.red : s.box; int have = red ? s.nr : s.nb, from = n;
-      for (int i = 0; i < have; i++) v[n++] = t[red][a[i]];
+      for (int i = 0; i < have; i++) {
+        bool mated = s.ng && mateOf(s, a[i]) >= 0;
+        int x = t[red + 2 * mated][a[i]];
+        v[n++] = x >= FAR || mated ? x : 2 * x;
+      }
       sort(v + from, v + n);
       if (have < need[red]) lack += need[red] - have;
       n = min(n, from + need[red]);
@@ -541,6 +657,7 @@ static Result solve(const Level& L, const State& s0, int maxStates, int maxPar =
     sort(v, v + n);
     n -= min(n, wild - lack);
     for (int i = 0; i < n; i++) { if (v[i] >= FAR) return FAR; total += v[i]; }
+    total = (total + 1) / 2;
     if (pair) total = (total + 1) / 2;
     return total || won(L, s) ? total : 1;
   };
@@ -609,10 +726,10 @@ static Result solve(const Level& L, const State& s0, int maxStates, int maxPar =
 // another, each in a single run, never coming back to one?  Boxes that were
 // left are treated as nailed down.  1 yes, 0 no, -1 gave up.
 struct SweepNode {
-  State s; u8 cur, n, nailed[MAXB], pad[5];
+  State s; u8 cur, cur2, n, nailed[MAXB], pad[4];
   bool operator==(const SweepNode& o) const { return !memcmp(this, &o, sizeof o); }
 };
-static_assert(sizeof(SweepNode) == 72, "no hidden padding");
+static_assert(sizeof(SweepNode) == 80, "no hidden padding");
 struct SweepHash {
   size_t operator()(const SweepNode& k) const {
     u64 h = hashState(k.s), w[2];
@@ -624,7 +741,7 @@ struct SweepHash {
 static int sweeps(const Level& L, const State& s0, int cap) {
   bool bells = L.echoLimit && count(L.pad.begin(), L.pad.end(), 1);
   if (s0.twin != NONE || bells) return 0;       // two bodies: no such notion
-  SweepNode a; memset(&a, 0, sizeof a); a.s = s0; a.cur = NONE;
+  SweepNode a; memset(&a, 0, sizeof a); a.s = s0; a.cur = a.cur2 = NONE;
   unordered_set<SweepNode, SweepHash> seen{a};
   vector<SweepNode> stack{a};
   while (!stack.empty()) {
@@ -634,22 +751,20 @@ static int sweeps(const Level& L, const State& s0, int cap) {
     for (int act_ = 0; act_ <= A_PIN; act_++) {
       SweepNode m = n;
       if (!act(L, m.s, act_)) continue;
-      int from = -1, to = NONE;
-      for (int red = 0; red < 2; red++) {
-        const u8 *p = red ? n.s.red : n.s.box; int k = red ? n.s.nr : n.s.nb;
-        const u8 *q = red ? m.s.red : m.s.box; int j = red ? m.s.nr : m.s.nb;
-        for (int i = 0; i < k; i++) if (!hasBox(m.s, p[i])) from = p[i];
-        for (int i = 0; i < j; i++) if (!hasBox(n.s, q[i])) to = q[i];
-      }
-      if (from >= 0) {
-        if (find(m.nailed, m.nailed + m.n, from) != m.nailed + m.n) continue;
-        if (from != m.cur && m.cur != NONE) {
-          m.nailed[m.n++] = m.cur; sortList(m.nailed, m.n);
+      auto step = moved(L, n.s, m.s);
+      if (!step.empty()) {
+        Shift t = step[0];
+        auto isNailed = [&](int c) { return c >= 0 && find(m.nailed, m.nailed + m.n, c) != m.nailed + m.n; };
+        if (isNailed(t.a) || isNailed(t.b)) continue;
+        auto part = [&](u8 c) { return c == NONE || c == t.a || c == t.b; };
+        if (!part(m.cur) || !part(m.cur2)) {
+          for (u8 c : {m.cur, m.cur2}) if (c != NONE && !isNailed(c)) m.nailed[m.n++] = c;
+          sortList(m.nailed, m.n);
           int open = 0;                      // left for the boxes still free
           for (u8 g : L.goals) open += find(m.nailed, m.nailed + m.n, g) == m.nailed + m.n;
           if (open > m.s.nb + m.s.nr - m.n) continue;
         }
-        m.cur = to;
+        m.cur = t.c < 0 ? NONE : t.c; m.cur2 = t.d < 0 ? NONE : t.d;
       }
       if (seen.insert(m).second) stack.push_back(m);
     }
@@ -661,7 +776,7 @@ static string lineText(const Result& R) {
   string o; const char* N = "UDLR";
   for (auto& s : R.line) {
     if (s.a < 4) o += N[s.a];
-    else if (s.a < A_PIN) { o += "?pbsfdk"[s.a / 4]; o += N[s.a & 3]; }
+    else if (s.a < A_PIN) { o += "?pbsfdkg"[s.a / 4]; o += N[s.a & 3]; }
     else if (s.a == A_PIN) o += 'a';
     else { o += "e("; for (u8 d : s.tape) o += N[d]; o += ')'; }
   }
@@ -676,8 +791,9 @@ static void readMeta(const string& line, Meta& m) {
   string k, v = line.substr(c + 1);
   for (char ch : line.substr(1, c - 1)) if (ch != ' ') k += ch;
   if (k == "echo") m.echo = atoi(v.c_str());
+  if (k == "dark") m.dark = atoi(v.c_str());
   if (k == "items") {
-    const char* names[ITEMS] = {"pull=", "bomb=", "anchor=", "swap=", "fan=", "dye=", "patch="};
+    const char* names[ITEMS] = {"pull=", "bomb=", "anchor=", "swap=", "fan=", "dye=", "patch=", "glue="};
     for (int i = 0; i < ITEMS; i++) {
       size_t p = v.find(names[i]);
       if (p != string::npos) m.items[i] = atoi(v.c_str() + p + strlen(names[i]));
@@ -752,7 +868,7 @@ struct Judge {
         case 'e': m.echo = 0; p = run(g, m); if (p != -1) return false; m = R.meta; break;
         case 'f': strip(g, "B", " ", h); if (!mustHave(h, m, par)) return false;
                   strip(g, "Ff", "  ", h); p = run(h, m); if (p == par) return false; break;
-        case 'H': case 'S': case 'A': case 'X': case 'N': case 'D': case 'K':
+        case 'H': case 'S': case 'A': case 'X': case 'N': case 'D': case 'K': case 'G':
           m.items[strchr(ITEM_CH, n) - ITEM_CH] = 0; strip(g, string(1, n), " ", h);
           if (!mustHave(h, m, par)) return false;
           m = R.meta; break;
@@ -907,9 +1023,10 @@ static void grow(u32 seed, double seconds, int cap) {
   printf("; score: %.1f\n; par: %d\n; rating: %d\n; stats: states=%d pushes=%d switches=%d odd=%d uses=%d evals=%ld\n; solution: %s\n",
          bestV, bestR.par, bestR.rating, bestR.states, bestR.pushes, bestR.switches, bestR.odd, bestR.uses, J.evals, lineText(bestR).c_str());
   if (R.meta.echo) printf("; echo: %d\n", R.meta.echo);
+  if (R.meta.dark) printf("; dark: %d\n", R.meta.dark);
   auto& it = R.meta.items;
   if (any_of(it, it + ITEMS, [](int n) { return n > 0; }))
-    printf("; items: pull=%d,bomb=%d,anchor=%d,swap=%d,fan=%d,dye=%d,patch=%d\n", it[0], it[1], it[2], it[3], it[4], it[5], it[6]);
+    printf("; items: pull=%d,bomb=%d,anchor=%d,swap=%d,fan=%d,dye=%d,patch=%d,glue=%d\n", it[0], it[1], it[2], it[3], it[4], it[5], it[6], it[7]);
   for (auto& row : bestG) { string t = row; t.erase(t.find_last_not_of(' ') + 1); puts(t.c_str()); }
 }
 
@@ -925,10 +1042,11 @@ static void dump(const Level& L, const State& s) {
   }
   for (size_t k = 0; k < L.lootCells.size(); k++) if (s.loot >> k & 1) loot.push_back(L.lootCells[k]);
   auto one = [](u8 v) { return v == NONE ? -1 : (int)v; };
-  printf("%d|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%d|%d|%s\n", s.player, list(s.box, s.nb).c_str(), list(s.red, s.nr).c_str(),
+  vector<u8> glue(&s.glue[0][0], &s.glue[0][0] + 2 * s.ng);
+  printf("%d|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%d|%d|%s|%s\n", s.player, list(s.box, s.nb).c_str(), list(s.red, s.nr).c_str(),
          list(pits.data(), pits.size()).c_str(), list(half.data(), half.size()).c_str(), list(thin.data(), thin.size()).c_str(),
          list(s.cut, s.nc).c_str(), list(s.items, ITEMS).c_str(), list(loot.data(), loot.size()).c_str(), s.flip, one(s.anchor), one(s.twin), one(s.echo),
-         list(s.q, s.nq).c_str());
+         list(s.q, s.nq).c_str(), list(glue.data(), glue.size()).c_str());
 }
 
 int main(int argc, char** argv) {

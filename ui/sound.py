@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-Sounds, computed at start-up.  Like the pictures, there is no file on disk.
+Sounds, computed at start-up, and the music, which is not: a minute and a
+half of it would take too long, so tools/compose.py renders it beforehand.
 
 Two kinds of voice cover everything: paper (short filtered noise: steps,
 scrapes, tears, flaps) and plucked strings (Karplus-Strong, tuned to a
@@ -13,9 +14,13 @@ A machine without a sound device just gets silence.
 
 import array
 import math
+import os
 import random
+import threading
 
 import pygame
+
+from . import fonts
 
 RATE = 22050
 SCALE = (0, 2, 4, 7, 9, 12, 14, 16, 19, 21)       # gong shang jue zhi yu
@@ -129,23 +134,30 @@ class Sounds(object):
         # the mixer may have been opened at another rate or in stereo
         if self.rate != RATE:
             step = RATE / float(self.rate)
-            raw = array.array('h', [raw[int(i * step)] for i in
-                                    range(int(len(raw) / step))])
+            out, last = [], len(raw) - 1
+            for i in range(int(last / step)):
+                k = int(i * step)
+                u = i * step - k
+                out.append(int(raw[k] * (1 - u) + raw[k + 1] * u))
+            raw = array.array('h', out)
         if self.channels > 1:
             raw = array.array('h', [v for v in raw
                                     for _ in range(self.channels)])
         return pygame.mixer.Sound(buffer=raw.tobytes())
 
-    def warm(self, budget=1):
-        """Build a few sounds per frame, so that nothing ever waits."""
-        if not self.ok:
-            return
-        for name in self.recipes:
-            if name not in self.bank:
-                self.bank[name] = self._build(name)
-                budget -= 1
-                if budget <= 0:
-                    return
+    def warm(self):
+        """Build everything on the side, so that no frame has to wait."""
+        def work():
+            try:
+                for name in self.recipes:
+                    if name not in self.bank:
+                        self.bank[name] = self._build(name)
+            except pygame.error:
+                pass                       # the mixer was shut down meanwhile
+        if self.ok:
+            t = threading.Thread(target=work)
+            t.daemon = True
+            t.start()
 
     def play(self, name, gain=1.0):
         if not self.ok or not self.volume:
@@ -158,3 +170,78 @@ class Sounds(object):
 
     def light(self, k):
         self.play('light%d' % min(k, len(SCALE) - 1))
+
+
+# chapter -> piece; every other page plays the first one
+TITLE = 'spring'
+PIECES = {1: 'cutting', 2: 'cutting', 3: 'cutting', 4: 'cutting',
+          5: 'cutting', 6: 'clever', 7: 'clever', 8: 'lantern', 9: 'clever',
+          10: 'clever', 11: 'lantern', 12: 'clever', 13: 'answering',
+          14: 'answering', 15: 'answering', 16: 'scroll', 17: 'scroll'}
+
+
+class Music(object):
+    """Background music.  One piece fades out before the next one starts,
+    and asking for the piece that is already playing does nothing, so going
+    from level to level never interrupts it."""
+
+    FADE = 700.0
+    LEVELS = (0.0, .30, .62)
+
+    def __init__(self, volume=2, ok=True):
+        self.volume = volume               # 0 off, 1 soft, 2 full
+        self.ok = ok
+        self.want = None
+        self.now = None
+        self.level = 0.0                   # 0..1 while fading
+        self.missing = set()
+
+    def ask(self, piece):
+        self.want = piece
+
+    def tick(self, dt):
+        if not self.ok:
+            return
+        want = self.want if self.volume else None
+        if want in self.missing:
+            want = None
+        try:
+            if want != self.now:
+                self.level -= dt / self.FADE
+                if self.now is None or self.level <= 0:
+                    self._start(want)
+            elif self.now is not None and self.level < 1:
+                self.level = min(1.0, self.level + dt / self.FADE)
+            else:
+                return
+            pygame.mixer.music.set_volume(self.LEVELS[self.volume or 1]
+                                          * max(0.0, self.level))
+        except pygame.error:
+            self.missing.add(want)         # broken or missing: stay silent
+            self.now = None
+
+    def set_volume(self, volume):
+        self.volume = volume
+        if self.ok and volume and self.now:
+            pygame.mixer.music.set_volume(self.LEVELS[volume] * self.level)
+
+    def hold(self, still):
+        """Quiet while the window is put away."""
+        if self.ok and self.now:
+            (pygame.mixer.music.pause if still
+             else pygame.mixer.music.unpause)()
+
+    def _start(self, piece):
+        self.level = 0.0
+        pygame.mixer.music.stop()
+        self.now = None
+        if piece is None:
+            return
+        path = fonts.asset(os.path.join('music', piece + '.ogg'))
+        if path is None:
+            self.missing.add(piece)
+            return
+        pygame.mixer.music.load(path)
+        pygame.mixer.music.set_volume(0.0)
+        pygame.mixer.music.play(-1)
+        self.now = piece

@@ -6,7 +6,9 @@
 ;   axis   x / y fold or r half turn                mirror image
 ;   need   mechanics that must be essential
 ;          (i ice, w wind, t tissue, d door, f flap, q portal, c colour,
-;           m twin, e echo, o pits, H S A X N D K items)
+;           m twin, e echo, o pits, H S A X N D K G items)
+;   dark   night level: how far one sees; lanterns (L) are placed like
+;          any other piece, but only change the light
 ;
 ; How hard a level has to be follows from its number alone: see `target` in
 ; tools/forge_levels.py.  Within a chapter the shipped order is by measured
@@ -814,6 +816,192 @@
  #########
 
 ; level: 10-1
+; name: 同心
+; name_en: Hand in Hand
+; loose: $$$$@..
+; pairs: .
+; items: glue=1
+; need: G
+ ###   ###
+##  ###  ##
+#         #
+#    #    #
+##       ##
+ ##  #  ##
+  ##   ##
+   #####
+
+; level: 10-2
+; name: 双燕
+; name_en: Two Swallows
+; loose: $$$$@G.
+; pairs: .
+; need: G
+#####   #####
+#   #####   #
+#     #     #
+##    #    ##
+ ##       ##
+  ##  #  ##
+   ##   ##
+    #####
+
+; level: 10-3
+; name: 独木桥
+; name_en: Log Bridge
+; loose: $$$$@G..
+; pairs: .
+; need: Go
+ #########
+##   o   ##
+#    o    #
+#  # o #  #
+#    o    #
+##   o   ##
+ #########
+
+; level: 10-4
+; name: 冰上双人
+; name_en: Pairs on Ice
+; loose: $$$$@.
+; pairs: .
+; items: glue=1
+; need: Gi
+###########
+#   ~~~   #
+#   ~~~   #
+## ##~## ##
+#   ~~~   #
+#   ~~~   #
+###########
+
+; level: 10-5
+; name: 对联
+; name_en: Couplet
+; loose: $$$r@GR.
+; pairs: .
+; need: G
+####   ####
+#  #####  #
+#    #    #
+#         #
+#    #    #
+#         #
+#  #####  #
+####   ####
+
+; level: 10-6
+; name: 鹊桥
+; name_en: Magpie Bridge
+; loose: $$$$@.
+; pairs: .
+; items: glue=1
+; need: G
+  #######
+ ##     ##
+##   #   ##
+#   # #   #
+#         #
+##   #   ##
+ ##     ##
+  #######
+
+; level: 11-1
+; name: 守夜
+; name_en: Night Watch
+; loose: $$$$@..
+; pairs: .L
+; dark: 2
+###########
+#    #    #
+#         #
+#  #   #  #
+##       ##
+ ##  #  ##
+  #######
+
+; level: 11-2
+; name: 萤火
+; name_en: Fireflies
+; loose: $$$$@.L
+; pairs: .
+; dark: 2
+; need: o
+  #######
+ ##  o  ##
+##   #   ##
+#         #
+#  ## ##  #
+#         #
+##   #   ##
+ ##     ##
+  #######
+
+; level: 11-3
+; name: 夜雪
+; name_en: Snow at Night
+; loose: $$$$@.L
+; pairs: .
+; dark: 2
+; need: i
+###########
+#    #    #
+#   ~~~   #
+#  ~~~~~  #
+#   ~~~   #
+#    #    #
+##       ##
+ #########
+
+; level: 11-4
+; name: 夜市
+; name_en: Night Market
+; loose: $$rr@L
+; pairs: .R
+; dark: 2
+; need: c
+###########
+#    #    #
+#  # # #  #
+#         #
+#  # # #  #
+#    #    #
+###########
+
+; level: 11-5
+; name: 挑灯
+; name_en: Trimming the Wick
+; loose: $$$$@.L
+; pairs: .#
+; dark: 2
+; items: lamp=1
+   #####
+ ###   ###
+##       ##
+#    #    #
+#   ###   #
+#    #    #
+##       ##
+ ###   ###
+   #####
+
+; level: 11-6
+; name: 借光
+; name_en: Borrowed Light
+; loose: $$$$@p.L
+; pairs: .
+; dark: 2
+; need: d
+###########
+#    #    #
+#    |    #
+#    #    #
+##  ###  ##
+ #       #
+ #   #   #
+ #########
+
+; level: 12-1
 ; name: 顺风
 ; name_en: Tailwind
 ; loose: $$$$@.
@@ -827,7 +1015,7 @@
 ##         ##
  ###########
 
-; level: 10-2
+; level: 12-2
 ; name: 风车
 ; name_en: Pinwheel
 ; loose: $$@
@@ -844,7 +1032,7 @@
 ######    #
      ######
 
-; level: 10-3
+; level: 12-3
 ; name: 鱼跃
 ; name_en: Leaping Fish
 ; loose: $$$$@
@@ -859,7 +1047,7 @@
  ##     ##  ##
   #######
 
-; level: 10-4
+; level: 12-4
 ; name: 回廊
 ; name_en: Merry-go-round
 ; loose: $$$$@.
@@ -876,7 +1064,7 @@
 #         #
 ###########
 
-; level: 10-5
+; level: 12-5
 ; name: 风筝
 ; name_en: Kite
 ; loose: $$$@.>
@@ -892,7 +1080,7 @@
  ##     ##
   #######
 
-; level: 10-6
+; level: 12-6
 ; name: 龙卷
 ; name_en: Twister
 ; loose: $$$$@.
@@ -909,7 +1097,7 @@
   ##   ##
    #####
 
-; level: 11-1
+; level: 13-1
 ; name: 应门
 ; name_en: Knock Knock
 ; loose: $$$$@...p
@@ -922,7 +1110,7 @@
 ## ##### ##
  ###   ###
 
-; level: 11-2
+; level: 13-2
 ; name: 钥匙孔
 ; name_en: Keyhole
 ; loose: $$$$@..p
@@ -938,7 +1126,7 @@
  #  .  #
  #######
 
-; level: 11-3
+; level: 13-3
 ; name: 四合院
 ; name_en: Courtyard
 ; loose: $$$$@.
@@ -954,7 +1142,7 @@
 #         #
 ###########
 
-; level: 11-4
+; level: 13-4
 ; name: 城楼
 ; name_en: Gatehouse
 ; loose: $$$$@p
@@ -970,7 +1158,7 @@
 #    #    #
 ###########
 
-; level: 11-5
+; level: 13-5
 ; name: 滑轨门
 ; name_en: Sliding Door
 ; loose: $$$$@p.
@@ -985,7 +1173,7 @@
 ##  ~~~  ##
  #########
 
-; level: 11-6
+; level: 13-6
 ; name: 宫灯
 ; name_en: Palace Lamp
 ; loose: $$$$@p
@@ -1002,7 +1190,7 @@
  ###   ###
    #####
 
-; level: 12-1
+; level: 14-1
 ; name: 回响
 ; name_en: Echo
 ; loose: $$@E..
@@ -1015,7 +1203,7 @@
 ##   #   ##
  #########
 
-; level: 12-2
+; level: 14-2
 ; name: 山谷
 ; name_en: Valley
 ; loose: $$$@Ep.
@@ -1030,7 +1218,7 @@
  ##  #  ##
   #######
 
-; level: 12-3
+; level: 14-3
 ; name: 昨日之我
 ; name_en: Yesterday's Me
 ; loose: $$$@Ep.
@@ -1046,7 +1234,7 @@
 #    #    #
 ###########
 
-; level: 12-4
+; level: 14-4
 ; name: 空谷足音
 ; name_en: Footfalls
 ; loose: $$$@Ep.
@@ -1062,7 +1250,7 @@
 ##   #   ##
 ###########
 
-; level: 12-5
+; level: 14-5
 ; name: 一唱一和
 ; name_en: Call and Response
 ; loose: $$@Ep..12
@@ -1076,7 +1264,7 @@
 ##   #   ##
  #########
 
-; level: 12-6
+; level: 14-6
 ; name: 余音绕梁
 ; name_en: Lingering Note
 ; loose: $$$@Ep.
@@ -1093,7 +1281,7 @@
 ##   #   ##
  #########
 
-; level: 13-1
+; level: 15-1
 ; name: 翻书
 ; name_en: Open Book
 ; loose: $$$$@BB.
@@ -1109,7 +1297,7 @@
 #    #    #
 ###########
 
-; level: 13-2
+; level: 15-2
 ; name: 屏风
 ; name_en: Folding Screen
 ; loose: $$$$@BB.
@@ -1124,7 +1312,7 @@
 #   #   #   #
 #############
 
-; level: 13-3
+; level: 15-3
 ; name: 跷跷板
 ; name_en: Seesaw
 ; loose: $$$$@BB.
@@ -1138,7 +1326,7 @@
 ##  #####  ##
  ####   ####
 
-; level: 13-4
+; level: 15-4
 ; name: 百叶窗
 ; name_en: Shutters
 ; loose: $$$$@BB.
@@ -1154,7 +1342,7 @@
 #         #
 ###########
 
-; level: 13-5
+; level: 15-5
 ; name: 水闸
 ; name_en: Floodgate
 ; loose: $$$$@BB
@@ -1170,7 +1358,7 @@
  #       #
  #########
 
-; level: 13-6
+; level: 15-6
 ; name: 琴键
 ; name_en: Piano Keys
 ; loose: $$$$@BB.
@@ -1184,7 +1372,7 @@
 #         #
 ###########
 
-; level: 14-1
+; level: 16-1
 ; name: 冰火两重天
 ; name_en: Ice and Fire
 ; loose: $$rr@pR
@@ -1199,7 +1387,7 @@
 #   ~~~   #
 ###########
 
-; level: 14-2
+; level: 16-2
 ; name: 借道
 ; name_en: Detour
 ; loose: $$$$@.p12
@@ -1215,7 +1403,7 @@
 #         #
 ###########
 
-; level: 14-3
+; level: 16-3
 ; name: 走马灯
 ; name_en: Revolving Lantern
 ; loose: $$$$@BB.
@@ -1231,12 +1419,13 @@
  ###   ###
    #####
 
-; level: 14-4
+; level: 16-4
 ; name: 风雪夜
 ; name_en: Snowy Night
 ; loose: $$$$@.
-; pairs: .
+; pairs: .L
 ; need: iw
+; dark: 2
 ###########
 #   ~~~   #
 #   ~~~   #
@@ -1246,7 +1435,7 @@
 ##  ~~~  ##
  #########
 
-; level: 14-5
+; level: 16-5
 ; name: 偷天换日
 ; name_en: Sleight of Hand
 ; loose: $$$$@X.
@@ -1260,7 +1449,7 @@
 ##   ## ##   ##
  #####   #####
 
-; level: 14-6
+; level: 16-6
 ; name: 纸鸢
 ; name_en: Paper Kite
 ; loose: $$$$@p.
@@ -1278,23 +1467,23 @@
    ## ##
     ###
 
-; level: 15-1
-; name: 穿堂风
-; name_en: Draught
-; loose: $$$$@p.
+; level: 17-1
+; name: 珠联璧合
+; name_en: Perfect Match
+; loose: $$$$@pG.
 ; pairs: .
-; need: wd
+; need: Gd
 ###########
 #    #    #
-#    >    #
+#    |    #
 #    #    #
-##|#####|##
+## #   # ##
 #    #    #
 #    <    #
 #    #    #
 ###########
 
-; level: 15-2
+; level: 17-2
 ; name: 镜中奇遇
 ; name_en: Through the Mirror
 ; loose: @Mr$$.
@@ -1309,7 +1498,7 @@
 ##   ## ##   ##
  #####   #####
 
-; level: 15-3
+; level: 17-3
 ; name: 双面绣
 ; name_en: Two-sided Silk
 ; loose: $$rr@BB
@@ -1325,7 +1514,7 @@
 #         #
 ###########
 
-; level: 15-4
+; level: 17-4
 ; name: 连环计
 ; name_en: Chain of Schemes
 ; loose: $$$$@Bp.
@@ -1341,7 +1530,7 @@
 #    #    #
 ###########
 
-; level: 15-5
+; level: 17-5
 ; name: 万花筒
 ; name_en: Kaleidoscope
 ; loose: $$rr@.RR
@@ -1357,7 +1546,7 @@
  ##  #  ##
   #######
 
-; level: 15-6
+; level: 17-6
 ; name: 方寸
 ; name_en: Fangcun
 ; loose: $$rr@

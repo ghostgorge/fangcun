@@ -42,7 +42,8 @@ _cache = {}
 _name = None
 
 
-def _bundled_path(name=BUNDLED):
+def asset(name=BUNDLED):
+    """Path of a file in ui/assets, running from source or frozen."""
     here = os.path.dirname(os.path.abspath(__file__))
     folders = [os.path.join(here, 'assets')]
     base = getattr(sys, '_MEIPASS', None)
@@ -59,7 +60,7 @@ def _bundled_path(name=BUNDLED):
 def _pick():
     global _name
     if _name is None:
-        _name = _bundled_path() or ''
+        _name = asset() or ''
         for cand in ([] if _name else CANDIDATES):
             try:
                 if pygame.font.SysFont(cand, 24).size(_PROBE)[0] > 12:
@@ -116,7 +117,7 @@ def get(size, bold=False):
         if name.endswith('.ttf'):
             font = pygame.font.Font(name, size)
             font.set_bold(bold)
-            latin = _bundled_path(LATIN)
+            latin = asset(LATIN)
             if latin:
                 other = pygame.font.Font(latin, int(round(size *
                                                           LATIN_SCALE)))

@@ -30,11 +30,12 @@ import threading
 import pygame
 
 from ..core.board import (UP, DOWN, LEFT, RIGHT, DIRS, ANCHOR, SWAP, FAN,
-                          AIMED, ITEM_KEYS)
+                          LAMP, AIMED, ITEM_KEYS)
 from ..core.rules import (step_game, start_recording, finish_recording,
                           action_cost)
+from ..core.sight import lit_cells
 from ..levels.loader import (load_file, format_solution, parse_solution,
-                             LevelError)
+                             fingerprint, LevelError)
 from ..solver.deadlock import DeadlockTable
 from ..solver.search import Solver
 from . import fonts
@@ -42,17 +43,19 @@ from . import lessons
 from . import sprites as S
 from . import theme
 from .i18n import Lang
+from .legacy import V3
 from .paper import (Canvas, CREAM, bordered, clamp, ease_out, mix, pop, shade,
                     shadow, textured)
 from .render import Renderer, thumbnail
 from .scenery import Curtain, Scenery, W, H
-from .sound import Sounds
+from .sound import Sounds, Music, PIECES, TITLE
+from .workshop import Workshop
 
 KEY_DELAY = 250
 KEY_REPEAT = 105
 CHEAT_GAP = 400
 WALK_MS = 95                  # pace of click-to-walk
-LIBRARY = 3                   # bump when levels change so scores stay honest
+LIBRARY = 4                   # how scores are filed: 4 = by fingerprint
 
 DIR_KEYS = {
     pygame.K_UP: UP, pygame.K_w: UP,
@@ -75,23 +78,29 @@ CODEX = [
     ('p_mech', ('c_plate', 'c_flap', 'c_portal', 'c_pad')),
     ('p_people', ('c_red', 'c_twin')),
     ('p_items', ('c_pull', 'c_bomb', 'c_anchor', 'c_swap', 'c_fan', 'c_dye',
-                 'c_patch')),
+                 'c_patch', 'c_glue')),
+    ('p_night', ('c_dark',)),
 ]
 ENTRIES = [key for _, keys in CODEX for key in keys]
 
 EMBLEMS = {1: 'box', 2: 'pit', 3: 'ice', 4: 'red', 5: 'portal',
-           6: 'thin', 7: 'bomb', 8: 'twin', 9: 'dye', 10: 'wind',
-           11: 'door', 12: 'pad', 13: 'flap', 14: 'swap', 15: 'box_done'}
+           6: 'thin', 7: 'bomb', 8: 'twin', 9: 'dye', 10: 'glue',
+           11: 'lamp', 12: 'wind', 13: 'door', 14: 'pad', 15: 'flap',
+           16: 'swap', 17: 'box_done'}
 
 
 def grade(board):
     """1..5 knots, from the measured difficulty."""
-    return int(clamp(1 + (board.rating - 480) // 240, 1, 5))
+    return grade_of(board.rating)
+
+
+def grade_of(rating):
+    return int(clamp(1 + (rating - 480) // 240, 1, 5))
 
 
 # ------------------------------------------------------------------- save
 
-def save_path():
+def save_folder():
     base = os.path.expanduser('~')
     folder = os.path.join(base, '.fangcun')
     try:
@@ -99,14 +108,18 @@ def save_path():
             os.makedirs(folder)
     except Exception:
         folder = os.path.abspath('.')
-    return os.path.join(folder, 'save.json')
+    return folder
+
+
+def save_path():
+    return os.path.join(save_folder(), 'save.json')
 
 
 class Save(object):
 
     def __init__(self):
         self.data = {'library': LIBRARY, 'levels': {}, 'lang': 'zh',
-                     'deadlock': True, 'anim': True, 'sound': 2,
+                     'deadlock': True, 'anim': True, 'sound': 2, 'music': 2,
                      'seen': [], 'progress': {}}
         self.migrated = False
         self.load()
@@ -122,13 +135,16 @@ class Save(object):
             return
         old = got.get('library', 1)
         if old != LIBRARY:
-            # "3-4" is a different puzzle now.  Keeping its old record would
-            # show a best that nobody can match, so set it aside instead.
-            if got.get('levels'):
-                got['levels_v%s' % old] = got['levels']
-                self.migrated = True
-            got['levels'] = {}
-            got['progress'] = {}
+            # Levels that are still around take their scores along.  The
+            # others are gone; what was achieved there is set aside.
+            was = got.get('levels') or {}
+            if was:
+                got['levels_v%s' % old] = was
+                self.migrated = 'kept' if old == 3 else 'new'
+            for key in ('levels', 'progress'):
+                table = got.get(key) or {}
+                got[key] = dict((V3[k], v) for k, v in table.items()
+                                if k in V3) if old == 3 else {}
             got['library'] = LIBRARY
         self.data.update(got)
 
@@ -177,7 +193,7 @@ def card(w, h, color, radius=14, edge=3, lift=6):
     return out.convert_alpha()
 
 
-class Game(object):
+class Game(Workshop):
 
     def __init__(self, screen):
         self.screen = screen
@@ -192,6 +208,8 @@ class Game(object):
         self.scenes = {}                   # chapter -> Scenery
         self.curtain = Curtain()
         self.snd = Sounds(self.save.data.get('sound', 2))
+        self.snd.warm()
+        self.music = Music(self.save.data.get('music', 2), self.snd.ok)
         self.time = 0.0
         self.menu_i = 0
         self.chapter_i = 0
@@ -211,11 +229,16 @@ class Game(object):
         self.toast = ''
         self.toast_t = 0
         self.board = None
+        self.own = None                    # the sheet, if it is a home-made
+        self.origin = 'levels'             # where leaving the level leads
+        self.open_workshop(os.path.join(os.path.dirname(save_path()),
+                                        'my_levels.xsb'))
+        pygame.key.stop_text_input()       # or an input method eats WASD
         self.job = 0                       # id of the newest solver request
         self.solver = None
         self._reset_play()
         if self.save.migrated:
-            self.set_toast(self._t('migrated'), 4200)
+            self.set_toast(self._t('migrated_' + self.save.migrated), 5200)
 
     def _reset_play(self):
         self.state = None
@@ -225,6 +248,7 @@ class Game(object):
         self.dl = None
         self.dead_cells = frozenset()
         self.is_dead_now = False
+        self.lit_for = (None, None)        # state -> lit cells, remembered
         self.rec_base = None               # (state, moves, history length)
         self.rec_wait = 0.0                # full tape: rewind when it hits 0
         self.hint_tier = 0
@@ -283,7 +307,11 @@ class Game(object):
         return [b for b in self.levels if b.chapter == ch]
 
     def key_of(self, board):
-        return '%d-%d' % (board.chapter, board.index)
+        if not board.key:
+            board.key = fingerprint(board)
+        return board.key
+
+    grade_of = staticmethod(grade_of)
 
     def cleared(self, board):
         return bool(self.save.rec(self.key_of(board)).get('cleared'))
@@ -294,6 +322,9 @@ class Game(object):
     def unlocked(self, ch):
         i = self.chapters.index(ch)
         if i == 0 or self.save.data.get('all_unlocked'):
+            return True
+        # chapters may be put in later: what was reached once stays open
+        if any(self.cleared(b) for b in self.levels if b.chapter >= ch):
             return True
         prev = self.chapters[i - 1]
         need = int(math.ceil(len(self.chapter_levels(prev)) * 0.6))
@@ -328,9 +359,11 @@ class Game(object):
     def board_theme(self):
         return theme.of(self.board.chapter) if self.board else theme.MENU
 
-    def open_level(self, board):
-        self.chapter_i = self.chapters.index(board.chapter)
-        self.level_i = self.chapter_levels(board.chapter).index(board)
+    def open_level(self, board, own=None, origin='levels'):
+        self.own, self.origin = own, origin
+        if own is None:
+            self.chapter_i = self.chapters.index(board.chapter)
+            self.level_i = self.chapter_levels(board.chapter).index(board)
 
         def ready():
             # Everything is cut out and cached on first use.  Do that now,
@@ -399,6 +432,8 @@ class Game(object):
                 nxt = step_game(self.board, st, act)
                 if nxt is None:
                     return
+                self.rend.known |= lit_cells(self.board, nxt) \
+                    if self.board.dark else set()
                 history.append((st, moves, act))
                 st, moves = nxt, moves + action_cost(act)
         except (LevelError, KeyError, TypeError):
@@ -430,7 +465,7 @@ class Game(object):
         self.dead_cells = self.dl.dead_cells
         st, line = board.start_state, list(board.solution)
         for k, act in enumerate(line):
-            self.on_line[st] = line[k:]
+            self.on_line[st.plain(board)] = line[k:]
             st = step_game(board, st, act)
             if st is None:                 # stale recording: ignore it
                 self.on_line = {}
@@ -471,6 +506,8 @@ class Game(object):
             return False
         self.history.append((self.state, self.moves, action))
         self.future = []
+        if self.board.dark:
+            self.rend.known |= lit_cells(self.board, nxt)
         self.rend.begin(self.board, self.state, nxt, trace, action)
         self._sound_of(self.state, nxt, trace, action)
         self.state = nxt
@@ -494,7 +531,7 @@ class Game(object):
             play('fan')
         elif action[0] in ('swap', 'anchor'):
             play('warp')
-        elif action[0] in ('dye', 'patch'):
+        elif action[0] in ('dye', 'patch', 'glue', 'lamp'):
             play('item')
         elif action[0] == 'bomb':
             play('tear')
@@ -650,9 +687,9 @@ class Game(object):
     def use_item(self, slot):
         if self.won or self.state.rec is not None:
             return
-        if slot == ANCHOR:
+        if slot in (ANCHOR, LAMP):         # used on the spot, no aiming
             self.pending_item = -1
-            self.apply(('anchor',))
+            self.apply((ITEM_KEYS[slot],))
             return
         if self.pending_item == slot or self.state.items[slot] <= 0:
             self.pending_item = -1
@@ -702,6 +739,8 @@ class Game(object):
         only neighbouring cells can be clicked.
         """
         b, st = self.board, self.state
+        if b.dark and cell not in self.rend.known:
+            return []                      # no telling whether one can
         if cell not in b.floor_cells or st.twin >= 0 or st.equeue \
                 or st.rec is not None:
             return []
@@ -732,7 +771,7 @@ class Game(object):
 
     def ask(self, purpose):
         """Find a line from the current state, on a thread if need be."""
-        known = self.on_line.get(self.state)
+        known = self.on_line.get(self.state.plain(self.board))
         self.stop_solver()
         self.asking = purpose
         if known is not None:
@@ -844,6 +883,8 @@ class Game(object):
 
     def on_key(self, ev):
         if ev.key in (pygame.K_LSHIFT, pygame.K_RSHIFT):
+            if self.scene == 'edit':       # capitals are typed there
+                return
             now = pygame.time.get_ticks()
             if now - self.last_shift < CHEAT_GAP:
                 self.cheat_open = not self.cheat_open
@@ -872,6 +913,10 @@ class Game(object):
             if button in (1, 3):
                 self.dismiss_lesson()
             return
+        if self.scene == 'edit' and not self.cheat_open \
+                and not self.curtain.active():
+            self.on_edit_click(pos, button)
+            return
         if button == 3:
             if self.scene == 'play' and not self.cheat_open:
                 self.undo()
@@ -894,7 +939,7 @@ class Game(object):
             if cell is not None:
                 self.click_cell(cell)
 
-    MENU = ('start', 'chapters', 'codex', 'settings', 'quit')
+    MENU = ('start', 'chapters', 'workshop', 'codex', 'settings', 'quit')
 
     def menu_pick(self, i):
         self.menu_i = i
@@ -903,6 +948,8 @@ class Game(object):
             self.open_level(self.continue_at())
         elif what == 'quit':
             self.running = False
+        elif what == 'workshop':
+            self.go('mine')
         else:
             self.go(what)
 
@@ -924,7 +971,10 @@ class Game(object):
         return (i + step) % n
 
     def pick_chapter(self, i):
-        self.chapter_i = i
+        self.chapter_i = min(i, len(self.chapters) - 1)
+        if i == len(self.chapters):        # the card after the last one
+            self.go('mine')
+            return
         if self.unlocked(self.chapters[i]):
             self.level_i = 0
             self.go('levels')
@@ -934,7 +984,7 @@ class Game(object):
     def on_chapters_key(self, ev):
         if ev.key in DIR_KEYS:
             self.chapter_i = self._grid_move(ev, self.chapter_i,
-                                             len(self.chapters), 5)
+                                             len(self.chapters), 6)
         elif ev.key in CONFIRM:
             self.pick_chapter(self.chapter_i)
         elif ev.key == pygame.K_ESCAPE:
@@ -962,7 +1012,7 @@ class Game(object):
         elif ev.key == pygame.K_ESCAPE:
             self.go('menu')
 
-    SETTINGS = ('lang', 'sound_on', 'deadlock_on', 'anim_on', 'full_on')
+    SETTINGS = ('lang', 'music_on', 'sound_on', 'deadlock_on', 'anim_on', 'full_on')
 
     def toggle_setting(self, i):
         self.settings_i = i
@@ -971,6 +1021,9 @@ class Game(object):
         if name == 'lang':
             self.lang.toggle()
             data['lang'] = self.lang.code
+        elif name == 'music_on':
+            data['music'] = (data.get('music', 2) + 1) % 3
+            self.music.set_volume(data['music'])
         elif name == 'sound_on':
             self.snd.volume = data['sound'] = (data.get('sound', 2) + 1) % 3
             self.snd.light(4)
@@ -1060,7 +1113,7 @@ class Game(object):
 
     def leave(self):
         self.keep_progress()
-        self.go('levels')
+        self.go(self.origin)
 
     def _hold(self, key):
         self.repeat_key = key
@@ -1079,7 +1132,8 @@ class Game(object):
             self.start_demo()
         elif what == 'cheat_skip' and playing:
             self.cheat_open = False
-            self.save.clear_level(self.key_of(self.board), 0, 0, False)
+            if self.own is None:
+                self.save.clear_level(self.key_of(self.board), 0, 0, False)
             self.next_level()
         elif what == 'cheat_all':
             self.save.data['all_unlocked'] = True
@@ -1103,6 +1157,9 @@ class Game(object):
             self.cheat_open = False
 
     def next_level(self):
+        if self.own is not None:
+            self.go(self.origin)
+            return
         items = self.chapter_levels(self.chapters[self.chapter_i])
         if self.level_i + 1 < len(items):
             self.open_level(items[self.level_i + 1])
@@ -1120,9 +1177,12 @@ class Game(object):
         self.curtain.tick(dt)
         ch = self.board.chapter if self.scene == 'play' else \
             self.chapters[self.chapter_i] if self.scene == 'levels' else 0
-        self.scenery(ch).tick(dt)
+        self.scenery(self.sheet.theme if self.scene == 'edit'
+                     else ch).tick(dt)
+        self.tick_workshop(dt)
         self.rend.tick(dt)
-        self.snd.warm()
+        self.music.ask(PIECES.get(ch, TITLE))
+        self.music.tick(dt)
         if self.lesson is not None:
             self.lesson.tick(dt)
         if self.scene == 'codex' and self.codex_stage is not None:
@@ -1178,26 +1238,45 @@ class Game(object):
             if before < 380 <= self.win_t and self.rend.enabled:
                 self.rend.confetti()
 
+    def on_event(self, ev):
+        if ev.type == pygame.QUIT:
+            self.running = False
+        elif ev.type == pygame.KEYDOWN:
+            self.on_key(ev)
+        elif ev.type == pygame.KEYUP:
+            if ev.key == self.repeat_key:
+                self.repeat_key = None
+        elif ev.type == pygame.MOUSEMOTION:
+            self.mouse = ev.pos
+            if self.scene == 'edit':
+                self.on_edit_motion(ev.pos)
+        elif ev.type == pygame.MOUSEBUTTONDOWN:
+            self.on_click(ev.pos, ev.button)
+        elif ev.type == pygame.MOUSEBUTTONUP:
+            self.end_stroke()
+        elif ev.type == pygame.TEXTINPUT:
+            self.on_text(ev.text)
+        elif ev.type == pygame.TEXTEDITING:
+            self.composing = ev.text if self.typing else ''
+        elif ev.type == pygame.DROPFILE:
+            self.drop_file(ev.file)
+        elif ev.type == pygame.WINDOWMINIMIZED:
+            self.music.hold(True)
+        elif ev.type == pygame.WINDOWRESTORED:
+            self.music.hold(False)
+
     def run(self):
         while self.running:
             dt = min(100, self.clock.tick(60))
             for ev in pygame.event.get():
-                if ev.type == pygame.QUIT:
-                    self.running = False
-                elif ev.type == pygame.KEYDOWN:
-                    self.on_key(ev)
-                elif ev.type == pygame.KEYUP:
-                    if ev.key == self.repeat_key:
-                        self.repeat_key = None
-                elif ev.type == pygame.MOUSEMOTION:
-                    self.mouse = ev.pos
-                elif ev.type == pygame.MOUSEBUTTONDOWN:
-                    self.on_click(ev.pos, ev.button)
+                self.on_event(ev)
             self.update(dt)
             self.draw()
             pygame.display.flip()
         self.stop_solver()
+        self.stop_task()
         self.keep_progress()
+        self.drawer.save()
         self.save.flush()
 
     # ------------------------------------------------------- drawing tools
@@ -1331,7 +1410,8 @@ class Game(object):
         w = font.size(self.toast)[0] + 48
         k = clamp(self.toast_t / 220.0)
         r = pygame.Rect(0, 0, w, 48)
-        r.midbottom = (W // 2, int(H - 22 + (1 - k) * 90))
+        low = 132 if self.scene == 'edit' else 22     # above its status line
+        r.midbottom = (W // 2, int(H - low + (1 - k) * (low + 68)))
         self.paper(r, (74, 48, 52), 16)
         self.text(self.toast, 21, CREAM, r.center, 'center')
 
@@ -1354,7 +1434,7 @@ class Game(object):
             label = self._t(k)
             if k == 'start' and any(self.cleared(b) for b in self.levels):
                 label = self._t('continue')
-            r = pygame.Rect(W // 2 - 116, 388 + i * 61, 232, 50)
+            r = pygame.Rect(W // 2 - 116, 380 + i * 56, 232, 46)
             if i == self.menu_i:
                 r = r.move(int(math.sin(self.time / 240.0) * 3), 0)
             self.button(r, lambda i=i: self.menu_pick(i), label,
@@ -1400,9 +1480,26 @@ class Game(object):
         self.heading(self._t('chapters'), th,
                      self._t('stars_total', got, 3 * len(self.levels)))
         for i, ch in enumerate(self.chapters):
-            r = pygame.Rect(58 + (i % 5) * 236, 116 + (i // 5) * 222, 220, 204)
+            r = self._chapter_spot(i)
             self._chapter_card(i, ch, r)
             self.hot.append((r, lambda i=i: self.pick_chapter(i)))
+        i = len(self.chapters)             # room for one more: one's own
+        r = self._chapter_spot(i)
+        dy = -5 if r.collidepoint(self.mouse) else 0
+        self.paper(r, (255, 250, 238), 16, dy)
+        img = S.icon('pencil', 64)
+        self.screen.blit(img, img.get_rect(center=(r.centerx,
+                                                   r.y + 66 + dy)))
+        self.text(self._t('workshop'), 28, (74, 48, 52),
+                  (r.centerx, r.y + 128 + dy), 'center')
+        self.fit_text(self._t('mine_count', len(self.drawer.sheets)), 16,
+                      (150, 120, 114), (r.centerx, r.y + 164 + dy), 170,
+                      'center')
+        self.hot.append((r, lambda: self.pick_chapter(i)))
+
+    @staticmethod
+    def _chapter_spot(i):
+        return pygame.Rect(36 + (i % 6) * 203, 112 + (i // 6) * 224, 190, 206)
 
     def _chapter_card(self, i, ch, r):
         open_, tone = self.unlocked(ch), theme.of(ch)
@@ -1412,28 +1509,28 @@ class Game(object):
         if sel:
             self.paper(r.inflate(12, 12), theme.GOLD, 20, dy)
         self.paper(r, color, 16, dy)
-        window = pygame.Rect(r.x + 14, r.y + 14 + dy, 92, 92)
+        window = pygame.Rect(r.x + 12, r.y + 14 + dy, 84, 84)
         _window(self.screen, window, tone.floor[0] if open_
                 else (206, 196, 192), shade(color, -.25))
         if open_:
-            self.rend.draw_sample(pygame.Rect(window.centerx - 29,
-                                              window.y + 11, 58, 68),
+            self.rend.draw_sample(pygame.Rect(window.centerx - 26,
+                                              window.y + 11, 52, 60),
                                   EMBLEMS.get(ch, 'box'))
         else:
             img = S.icon('lock', 42)
             self.screen.blit(img, img.get_rect(center=window.center))
         cx = (window.right + r.right) // 2
         self.fit_text(self._t('chapter', ch), 15, shade(color, .62),
-                      (cx, r.y + 34 + dy), 100, 'center')
+                      (cx, r.y + 34 + dy), 84, 'center')
         self.fit_text(self.lang.chapter(ch), 29, CREAM,
-                      (cx, r.y + 66 + dy), 100, 'center')
+                      (cx, r.y + 66 + dy), 82, 'center')
         items = self.chapter_levels(ch)
         if not open_:
             self.text(self._t('locked'), 17, CREAM,
                       (r.centerx, r.y + 156 + dy), 'center')
             return
         for k, b in enumerate(items):
-            c = (int(r.centerx + (k - (len(items) - 1) / 2.0) * 31),
+            c = (int(r.centerx + (k - (len(items) - 1) / 2.0) * 28),
                  r.y + 132 + dy)
             n = self.save.rec(self.key_of(b)).get('stars', 0)
             pygame.draw.circle(self.screen, shade(color, -.3), c, 11)
@@ -1496,12 +1593,13 @@ class Game(object):
         data = self.save.data
         full = bool(self.screen.get_flags() & pygame.FULLSCREEN)
         values = (self._t('lang_name'),
+                  self._t(('off', 'soft', 'on')[data.get('music', 2)]),
                   self._t(('off', 'soft', 'on')[data.get('sound', 2)]),
                   self._t('on' if data.get('deadlock', True) else 'off'),
                   self._t('on' if data.get('anim', True) else 'off'),
                   self._t('on' if full else 'off'))
         for i, (k, v) in enumerate(zip(self.SETTINGS, values)):
-            r = pygame.Rect(W // 2 - 300, 122 + i * 76, 600, 60)
+            r = pygame.Rect(W // 2 - 300, 116 + i * 68, 600, 54)
             sel = i == self.settings_i
             if sel:
                 self.paper(r.inflate(10, 10), theme.GOLD, 22)
@@ -1591,11 +1689,14 @@ class Game(object):
         self.rend.draw(board, st, hint=self.hint_cells,
                        dead_cells=self.dead_cells if self.show_dead_cells
                        else (), aims=self.aims(), hover=hover,
-                       trail=self._tape_cells(), preview=self.previews())
+                       trail=self._tape_cells(), preview=self.previews(),
+                       lit=self.lit())
         # title ribbon
         name = self.lang.level(board)
         tag = '%d-%d' % (board.chapter, board.index)
-        n = grade(board)
+        if self.own is not None:
+            tag = self._t('own')
+        n = grade(board) if board.rating else 0
         w = fonts.get(26).size(name)[0] + fonts.get(20).size(tag)[0] + 68 \
             + n * 18
         r = pygame.Rect(28, 22, w, 46)
@@ -1614,6 +1715,17 @@ class Game(object):
         self.draw_panel()
         if self.won:
             self.draw_win()
+
+    def lit(self):
+        """Cells in the light on a night level, None by day.  Solving it
+        brings the morning."""
+        if not self.board.dark:
+            return None
+        if self.won:
+            return frozenset(range(self.board.width * self.board.height))
+        if self.lit_for[0] is not self.state:
+            self.lit_for = (self.state, lit_cells(self.board, self.state))
+        return self.lit_for[1]
 
     def _tape_cells(self):
         """Where the echo is going to walk, as far as it can be foretold."""
@@ -1652,7 +1764,7 @@ class Game(object):
         # the stars a finish right now would earn
         self.stars(r.centerx, r.y + 109, self.stars_for(self.moves), 26)
         best = self.save.rec(self.key_of(board)).get('best', '-')
-        self.text('%s %d' % (self._t('par'), board.par), 18, dim,
+        self.text('%s %s' % (self._t('par'), board.par or '?'), 18, dim,
                   (r.x + 24, r.y + 148), 'midleft')
         self.text('%s %s' % (self._t('best'), best), 18, dim,
                   (r.right - 24, r.y + 148), 'midright')
@@ -1700,7 +1812,8 @@ class Game(object):
         if note:
             self.fit_text(note, 16, self.board_theme().ink,
                           (x + w // 2, by - 26), w, 'center')
-        if self.is_dead_now and not self.won and board.chapter < self.chapters[-1] \
+        if self.is_dead_now and not self.won \
+                and (self.own or board.chapter < self.chapters[-1]) \
                 and self.save.data.get('deadlock', True):
             r = pygame.Rect(x, by - 88, w, 42)
             self.paper(r, (226, 214, 208), 14)
@@ -1784,10 +1897,10 @@ class Game(object):
                 img = pygame.transform.rotozoom(
                     img, (1 - ease_out(u)) * 60, 2.2 - 1.2 * pop(u))
                 self.screen.blit(img, img.get_rect(center=c))
-        line = '%s %d    %s %d' % (self._t('moves'), self.moves,
-                                   self._t('par'), self.board.par)
+        line = '%s %d    %s %s' % (self._t('moves'), self.moves,
+                                   self._t('par'), self.board.par or '?')
         self.text(line, 22, (120, 92, 88), (r.centerx, r.y + 230), 'center')
-        over = self.moves - self.board.par
+        over = self.moves - (self.board.par or self.moves)
         note = self._t('new_best') if self.new_best else ''
         if over > 0:
             note += ('    ' if note else '') + self._t('over_par', over)
@@ -1801,7 +1914,8 @@ class Game(object):
             self.button(pygame.Rect(r.x + 170, y, 122, 48), self.restart,
                         self._t('retry'), 'restart', size=18)
             self.button(pygame.Rect(r.x + 304, y, 180, 48), self.next_level,
-                        self._t('next'), 'next', selected=True, size=20)
+                        self._t('next' if self.own is None else 'done'),
+                        'next', selected=True, size=20)
         self.stamped = t
         self.rend.draw_scraps()
 

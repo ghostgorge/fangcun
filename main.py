@@ -65,7 +65,7 @@ def main():
          % (sys.version.split()[0], getattr(sys, 'frozen', False)))
     import pygame
     note('pygame %s' % pygame.version.ver)
-    pygame.mixer.pre_init(22050, -16, 1, 256)     # small buffer: no lag
+    pygame.mixer.pre_init(44100, -16, 2, 512)     # small buffer: no lag
     pygame.init()
     note('pygame.init done')
 

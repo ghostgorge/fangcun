@@ -19,6 +19,7 @@ import random
 import pygame
 
 from ..core.board import DIRS, UP, DOWN, LEFT, RIGHT, ITEM_KEYS
+from ..core.sight import LAMP_REACH, lit_cells
 from . import sprites as S
 from . import theme
 from .paper import (Canvas, blob, blurred, bordered, clamp, ease, ease_out, glow,
@@ -36,6 +37,7 @@ INTRO_ROW = 45
 INTRO_MS = 760
 
 BODIES = ('player', 'twin', 'echo')
+NIGHT = (22, 18, 40)
 
 
 def ready(surf):
@@ -173,6 +175,11 @@ class Renderer(object):
         self.door_t = self.door_want = 0.0
         self.flap_t = self.flap_want = 0.0    # 0: the F set stands, 1: f
         self.gusts = []               # [cells, dx, dy, age]: the fan
+        self.known = set()            # cells seen so far (night levels)
+        self.shade_of = []            # how dark every cell is on screen
+        self.veil = None              # [levels it was made for, sheet]
+        self.veil_t = 0.0
+        self.shape = None
         self.intro = INTRO_MS
         self.cheer = None
 
@@ -266,7 +273,7 @@ class Renderer(object):
         cast = blurred(silhouette(cast, (52, 30, 44), 92), max(3, t // 10))
         base.blit(cast, (int(t * .10), int(t * .15)))
         self.base = ready(base)
-        self.still = None
+        self.still = self.shape = None
 
         # -- walls, one strip per row ------------------------------------
         top = blob(size, rects(solid), th.wall, t * .20)
@@ -318,7 +325,10 @@ class Renderer(object):
 
     def reset(self, board, st, rect, intro=True):
         """Put every piece on its starting cell.  The stage itself is kept
-        if it is already standing, so restarting a level is instant."""
+        if it is already standing, so restarting a level is instant.  What
+        has been seen of a night level stays known, too."""
+        if self.board is not board:
+            self.known = set()
         self.fit(board, rect)
         if st.blasted != self.blasted:
             self._compose(st.blasted)
@@ -337,6 +347,7 @@ class Renderer(object):
         self.floats = []
         self.gusts = []
         self.cheer = None
+        self.shade_of = []
         self.flap_t = self.flap_want = float(st.flip)
         self.door_t = self.door_want = \
             1.0 if board.is_open_door(st) else 0.0
@@ -384,9 +395,10 @@ class Renderer(object):
         longest = 0.0
         moved = set()
         falls = {}
+        aside = {}                    # a glued box steps where its mate is
         for who, start, path in trace or ():
             if who == 'box':
-                a = self.boxes.pop(start, None)
+                a = aside.pop(start, None) or self.boxes.pop(start, None)
                 if a is None:
                     continue
                 route = self._route(a, path)
@@ -395,7 +407,10 @@ class Renderer(object):
                     self.falling.append(a)
                     falls[path[-1][0]] = a.total()
                 else:
-                    self.boxes[path[-1][0]] = a
+                    end = path[-1][0]
+                    if end in self.boxes:
+                        aside[end] = self.boxes[end]
+                    self.boxes[end] = a
                 self._dust(start, path)
             else:
                 a = self.bodies.get(who)
@@ -418,7 +433,15 @@ class Renderer(object):
         jump = action is not None and action[0] in ('anchor', 'swap')
         if action is not None and action[0] == 'dye':
             self._recolour(old, new)
+        self._shift_pairs(old, new)
         self._reconcile(new, moved, jump)
+        if action is not None and action[0] == 'glue':
+            for cell in {c for p in new.glue for c in p} - \
+                    {c for p in old.glue for c in p}:
+                self.boxes[cell].squash = .16
+                self._puff(cell, S.HONEY, 7, .8)()
+        for cell in new.lamps - old.lamps:
+            self._puff(cell, theme.GOLD, 16, 1.2)()
         if action is not None and action[0] == 'fan':
             self._gust(board, old, action[1])
         elif action is not None and action[0] == 'patch':
@@ -477,6 +500,23 @@ class Renderer(object):
                 break
         dx, dy = ((0, -1), (0, 1), (-1, 0), (1, 0))[d]
         self.gusts.append([cells, dx, dy, 0.0])
+
+    def _shift_pairs(self, old, new):
+        """A glued pair that moved without a trace (thread, undo) keeps its
+        halves in order instead of swapping them."""
+        was = [p for p in old.glue if p not in new.glue]
+        now = [p for p in new.glue if p not in old.glue]
+        if old.boxes == new.boxes:
+            return
+        for p, q in zip(was, now):
+            if q[1] - q[0] != p[1] - p[0] or not all(
+                    c in self.boxes for c in p) or all(
+                    c in self.boxes for c in q):
+                continue
+            pair = [self.boxes.pop(c) for c in p]
+            for a, c in zip(pair, q):
+                self.boxes[c] = a
+                a.go([('slide',) + tuple(self.board.xy(c)) + (UNDO_MS,)])
 
     def _reconcile(self, new, moved, jump):
         """Bring every piece the trace did not mention to where the state
@@ -814,10 +854,90 @@ class Renderer(object):
         self._place(img, cx, foot, k * turn * (1 + a.squash * .7),
                     k * (1 - a.squash + breathe), tilt)
 
+    def _draw_strap(self, a, b):
+        """Glue between two boxes, drawn over the nearer one."""
+        t = self.tile
+        k = min(a.scale, b.scale)
+        if k < .9 or a.born or b.born:
+            return
+        x0, y0 = self._screen(a.x, a.y)
+        x1, y1 = self._screen(b.x, b.y)
+        hop = (a.z + b.z) * .5 * t
+        if self.cheer is not None:
+            return
+        img = S.strap(t, abs(a.y - b.y) > .5)
+        self.surface.blit(img, img.get_rect(center=(
+            int((x0 + x1) / 2), int((y0 + y1) / 2 - t * .22 - hop))))
+
+    # -------------------------------------------------------------- night
+
+    def _hidden(self, a):
+        """Is this piece somewhere nobody has looked yet?"""
+        return self.board.idx(int(round(a.x)), int(round(a.y))) \
+            not in self.known
+
+    def _darken(self, lit, dt_cap=24.0):
+        """Lay the night over the board: black where nobody has been, dusk
+        over what is only remembered."""
+        b, t = self.board, self.tile
+        want = [0 if i in lit else 150 if i in self.known else 255
+                for i in range(b.width * b.height)]
+        if len(self.shade_of) != len(want):
+            self.shade_of = [float(v) for v in want]
+        passed, self.veil_t = self.clock - self.veil_t, self.clock
+        k = 1 - .80 ** (min(120.0, max(0.0, passed)) / 16.0)
+        if not self.enabled:
+            k = 1.0
+        for i, v in enumerate(want):
+            d = v - self.shade_of[i]
+            self.shade_of[i] = v if abs(d) < 3 else self.shade_of[i] + d * k
+        now = tuple(int(v) for v in self.shade_of)
+        if self.shape is None:
+            sheet, area = self.still
+            tall = pygame.Surface((area.w, area.h + self.wh), pygame.SRCALPHA)
+            ink = silhouette(sheet, NIGHT)
+            for up in range(0, self.wh + 1, max(1, self.wh // 6)):
+                tall.blit(ink, (0, self.wh - up))
+            tall.blit(ink, (0, 0))
+            self.shape = ready(tall)
+            self.veil = None
+        if self.veil is None or self.veil[0] != now:
+            small = pygame.Surface((b.width * 2, b.height * 2),
+                                   pygame.SRCALPHA)
+            for i, v in enumerate(now):
+                x, y = b.xy(i)
+                small.fill((255, 255, 255, v), (x * 2, y * 2, 2, 2))
+            # The edge of the light is soft, so it is worked out at eight dots
+            # to a cell and blown up once; doing all of it at full size took
+            # longer than a frame may.
+            low = b.width * 8, b.height * 8
+            soft = pygame.transform.smoothscale(pygame.transform.smoothscale(
+                small, (b.width, b.height)), low)
+            edge = _between(pygame.transform.smoothscale(small, low), soft)
+            m, area = self.margin, self.still[1]
+            veil = self.shape.copy()
+            veil.blit(pygame.transform.smoothscale(
+                edge, (b.width * t, b.height * self.ch)),
+                (m - area.x, m - area.y + self.wh // 3),
+                special_flags=pygame.BLEND_RGBA_MULT)
+            self.veil = [now, veil]
+        m, area = self.margin, self.still[1]
+        self.surface.blit(self.veil[1], (self.ox - m + area.x,
+                                         self.oy - m + area.y - self.wh))
+
+    def _candle(self, x, y, reach):
+        """The warm middle of a light."""
+        cx, cy = self._screen(x, y)
+        flicker = 1 + .02 * math.sin(self.clock / 170.0 + x)
+        g = glow(int(self.tile * (reach + .7) * flicker / 6) * 6,
+                 (255, 190, 100), 74)
+        self.surface.blit(g, g.get_rect(center=(int(cx), int(cy))))
+
     # --------------------------------------------------------------- main
 
     def draw(self, board, st, hint=(), dead_cells=(), aims=(), hover=None,
-             trail=(), preview=()):
+             trail=(), preview=(), lit=None):
+        """``lit``: the cells in the light, None by day."""
         t, ch, surf = self.tile, self.ch, self.surface
         m = self.margin
         at = (self.ox - m, self.oy - m)
@@ -841,7 +961,14 @@ class Renderer(object):
             surf.blit(self.still[0], (at[0] + self.still[1].x,
                                       at[1] + self.still[1].y))
 
+        night = lit is not None
+        if night:
+            self.known |= lit
+            preview = [p for p in preview if p[1] in self.known]
         self._floor_things(st)
+
+        def seen(i):                   # what nobody saw must not stick out
+            return not night or i in self.known
 
         for i in dead_cells:
             r = self.cell_rect(*board.xy(i))
@@ -851,14 +978,18 @@ class Renderer(object):
             pygame.draw.circle(surf, (58, 132, 146), r.center,
                                max(3, t // 11))
             pygame.draw.circle(surf, CREAM, r.center, max(1, t // 22))
-        if hover is not None and hover in board.floor_cells:
+        if hover is not None and hover in board.floor_cells \
+                and not (night and hover not in self.known):
             r = self.cell_rect(*board.xy(hover))
             surf.blit(_frame(r.w, r.h, self.theme.accent, 120), r)
         beat = .5 + .5 * math.sin(self.clock / 160.0)
-        for i in hint:
-            r = self.cell_rect(*board.xy(i)).inflate(int(beat * 6),
-                                                     int(beat * 6))
-            surf.blit(_frame(r.w, r.h, (238, 120, 40), 235), r)
+
+        def mark_hint():
+            for i in hint:
+                r = self.cell_rect(*board.xy(i)).inflate(int(beat * 6),
+                                                         int(beat * 6))
+                surf.blit(_frame(r.w, r.h, (238, 120, 40), 235), r)
+        mark_hint()
 
         # -- pin, item pickups -------------------------------------------
         if st.anchor >= 0:
@@ -887,7 +1018,7 @@ class Renderer(object):
                 queue.append((y - .02, 0, self._strip_painter(strip, y, u,
                                                               at[0])))
         self.door_want = 1.0 if board.is_open_door(st) else 0.0
-        for i in board.doors:
+        for i in filter(seen, board.doors):
             x, y = board.xy(i)
             ajar = 1.0 if (i in st.boxes or i in (st.player, st.twin,
                                                   st.echo)) else self.door_t
@@ -896,24 +1027,36 @@ class Renderer(object):
         for i, side in board.flaps.items():
             up = self.flap_t if side else 1 - self.flap_t
             k = int(round(clamp(up) * 6))
-            if k and not (i in st.boxes or i in (st.player, st.twin,
+            if k and seen(i) and not (i in st.boxes or i in (st.player, st.twin,
                                                  st.echo)):
                 x, y = board.xy(i)
                 queue.append((y + .02, 1, self._flap_painter(x, y, k)))
         spin = int(self.clock / 16) % S.SPIN_FRAMES
         for i in board.wind:
-            if i in st.boxes:
+            if i in st.boxes or not seen(i):
                 continue
             x, y = board.xy(i)
             queue.append((y - .01, 1, self._wheel_painter(x, y, spin)))
+        for i in st.lamps:
+            x, y = board.xy(i)
+            queue.append((y - .08, 1, self._lamp_painter(x, y)))
         for i in st.loot:
-            if i not in st.boxes:
+            if i not in st.boxes and seen(i):
                 x, y = board.xy(i)
                 queue.append((y, 1, self._loot_painter(i, x, y)))
         if not intro or self.intro > 560:
             for a in self.boxes.values():
+                if night and self._hidden(a):
+                    continue
                 queue.append((a.y + (.05 if a.path else 0), 2,
                               lambda a=a: self._draw_box(a)))
+            for p, q in st.glue:
+                if p in self.boxes and q in self.boxes:
+                    a, b = self.boxes[p], self.boxes[q]
+                    if night and self._hidden(a) and self._hidden(b):
+                        continue
+                    queue.append((max(a.y, b.y) + .055, 2, lambda a=a, b=b:
+                                  self._draw_strap(a, b)))
             for a in self.falling:
                 queue.append((a.y - .4, 0, lambda a=a: self._draw_box(a)))
             for name in ('echo', 'twin', 'player'):
@@ -924,6 +1067,14 @@ class Renderer(object):
         queue.sort(key=lambda q: (q[0], q[1]))
         for q in queue:
             q[2]()
+
+        if night and not intro:
+            self._darken(lit)
+            for a in self.bodies.values():
+                self._candle(a.x, a.y, board.dark)
+            for i in st.lamps:
+                self._candle(*board.xy(i) + (LAMP_REACH,))
+            mark_hint()
 
         # -- aiming an item: what it would do, then where to aim ----------
         for src, dst in preview:
@@ -1011,6 +1162,15 @@ class Renderer(object):
             pygame.draw.lines(self.surface, CREAM, False, pts,
                               max(2, t // 16))
 
+    def _lamp_painter(self, x, y):
+        def run():
+            cx, cy = self._screen(x, y)
+            img = S.lamp_post(self.tile)
+            self.surface.blit(img, img.get_rect(
+                midbottom=(int(cx + self.tile * .30),
+                           int(cy + self.ch * .24))))
+        return run
+
     def _wheel_painter(self, x, y, frame):
         def run():
             cx, cy = self._screen(x, y)
@@ -1067,6 +1227,8 @@ class Renderer(object):
               'twin': lambda: S.person(t, 'twin'),
               'door_open': lambda: S.door(t, 6), 'flap': lambda: S.flap(t, 6),
               'echo': lambda: S.person(t, 'echo')}
+        if kind == 'floor':
+            return
         if kind in flat:
             surf.blit(flat[kind](), cell)
         elif kind == 'wind':
@@ -1093,6 +1255,14 @@ class Renderer(object):
 
 
 # ------------------------------------------------------- small shared stamps
+
+def _between(a, b):
+    """Average of two sheets, alpha included."""
+    for s in (a, b):
+        s.fill((128, 128, 128, 128), special_flags=pygame.BLEND_RGBA_MULT)
+    a.blit(b, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+    return a
+
 
 @S.cached
 def _covered(s, red):
@@ -1168,6 +1338,23 @@ def _aim(t, d):
 
 # --------------------------------------------------------------- thumbnails
 
+def _night_cover(out, board, mid, t):
+    lit = lit_cells(board, board.start_state)
+    small = pygame.Surface((board.width, board.height), pygame.SRCALPHA)
+    for i in range(board.width * board.height):
+        small.set_at(board.xy(i), (255, 255, 255, 0 if i in lit else 250))
+    x0, y0 = mid(0)
+    veil = silhouette(out, NIGHT)
+    big = pygame.Surface(out.get_size(), pygame.SRCALPHA)
+    big.fill((255, 255, 255, 250))
+    size = (int(board.width * t), int(board.height * t))
+    at = (int(x0 - t / 2), int(y0 - t / 2))
+    big.fill((255, 255, 255, 0), pygame.Rect(at, size))
+    big.blit(pygame.transform.smoothscale(small, size), at)
+    veil.blit(big, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    out.blit(veil, (0, 0))
+
+
 _thumbs = {}
 
 
@@ -1240,5 +1427,7 @@ def thumbnail(board, w, h, dim=False):
             if i >= 0:
                 c.circle(col, mid(i)[0], mid(i)[1], t * .34)
         out.blit(c.done(), (0, 0))
+        if board.dark:                     # no peeking: only what the start
+            _night_cover(out, board, mid, t)   # shows
     _thumbs[key] = out
     return out

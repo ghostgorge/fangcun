@@ -25,7 +25,8 @@ FANGCUN extensions -- colours:
 FANGCUN extensions -- people and items:
     M  mirror twin
     H  thread      S  scissors     A  pushpin     X  swap charm
-    N  fan         D  dye          K  patch
+    N  fan         D  dye          K  patch       G  glue
+    L  lantern
     b  box on ice  a  player on ice
     P  box on a pressure plate     T  box on tissue
 
@@ -33,19 +34,23 @@ Header comments carry metadata:
     ; level: 3-5
     ; name: ...          ; name_en: Ice Waltz
     ; par: 47            ; echo: 4
-    ; items: pull=1,bomb=0,anchor=2,swap=1,fan=0,dye=0,patch=0
+    ; items: pull=1,anchor=2      (in hand from the start)
+    ; dark: 2            (night level: how many cells one can see)
     ; rating: 742        (measured difficulty)
     ; tip: c_ice         (codex entry introduced by this level)
     ; solution: RRU bL sU a e(UUL) D
 """
 
+import hashlib
+
 from ..core.board import (Board, make_state, ITEM_KEYS, NO_ITEMS,
                           UP, DOWN, LEFT, RIGHT, DIR_NAMES, DIR_FROM_NAME,
-                          PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH)
+                          PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH, GLUE,
+                          LAMP)
 
 WIND = {'^': UP, 'v': DOWN, '<': LEFT, '>': RIGHT}
 LOOT = {'H': PULL, 'S': BOMB, 'A': ANCHOR, 'X': SWAP,
-        'N': FAN, 'D': DYE, 'K': PATCH}
+        'N': FAN, 'D': DYE, 'K': PATCH, 'G': GLUE, 'L': LAMP}
 
 ON_GOAL = set('.+*!')
 ON_RED_GOAL = set('R&%')
@@ -65,7 +70,7 @@ class LevelError(Exception):
 # ------------------------------------------------------ solution notation
 
 _ACTION_PREFIX = {'pull': 'p', 'bomb': 'b', 'swap': 's',
-                  'fan': 'f', 'dye': 'd', 'patch': 'k'}
+                  'fan': 'f', 'dye': 'd', 'patch': 'k', 'glue': 'g'}
 _PREFIX_ACTION = dict((v, k) for k, v in _ACTION_PREFIX.items())
 
 
@@ -77,6 +82,8 @@ def format_solution(actions):
             out.append(DIR_NAMES[a[1]])
         elif a[0] == 'anchor':
             out.append('a')
+        elif a[0] == 'lamp':
+            out.append('l')
         elif a[0] == 'echo':
             out.append('e(%s)' % ''.join(DIR_NAMES[d] for d in a[1]))
         else:
@@ -95,6 +102,8 @@ def parse_solution(text):
                 out.append(('move', DIR_FROM_NAME[ch]))
             elif ch == 'a':
                 out.append(('anchor',))
+            elif ch == 'l':
+                out.append(('lamp',))
             elif ch == 'e':
                 end = text.index(')', i)
                 out.append(('echo', tuple(DIR_FROM_NAME[c]
@@ -126,7 +135,7 @@ def _parse_items(val):
 def _parse_header(lines):
     meta = {'name': '', 'name_en': '', 'chapter': 0, 'index': 0, 'par': 0,
             'items': NO_ITEMS, 'echo': 0, 'tip': '', 'solution': (),
-            'rating': 0}
+            'rating': 0, 'dark': 0}
     for raw in lines:
         key, colon, val = raw.strip()[1:].partition(':')
         if not colon:
@@ -139,7 +148,7 @@ def _parse_header(lines):
                 meta['chapter'], meta['index'] = int(a), int(b)
             elif key in ('name', 'name_en', 'tip'):
                 meta[key] = val
-            elif key in ('par', 'echo', 'rating'):
+            elif key in ('par', 'echo', 'rating', 'dark'):
                 meta[key] = int(val)
             elif key == 'items':
                 meta['items'] = _parse_items(val)
@@ -263,6 +272,7 @@ def parse_level(text):
     board.rating = meta['rating']
     board.items0 = meta['items']
     board.echo_limit = meta['echo']
+    board.dark = meta['dark']
     board.tip = meta['tip']
     board.solution = meta['solution']
 
@@ -385,3 +395,40 @@ def render_ascii(board, st):
             row.append(ch)
         rows.append(''.join(row).rstrip())
     return '\n'.join(rows)
+
+
+def fingerprint(board):
+    """Short name of the puzzle itself: the same wherever it is filed and
+    however its outer wall is drawn, different as soon as anything that
+    matters changes.  Scores are kept under it."""
+    st = board.start_state
+    at = [board.xy(i) for i in board.floor_cells]
+    x0, y0 = min(x for x, _ in at), min(y for _, y in at)
+
+    def spot(i):
+        if i < 0:
+            return None
+        x, y = board.xy(i)
+        return x - x0, y - y0
+
+    def spots(cells):
+        return sorted(spot(i) for i in cells)
+
+    def pairs(table, value=lambda v: v):
+        return sorted((spot(i), value(v)) for i, v in table.items())
+
+    parts = [spots(board.floor_cells), spots(board.goals),
+             spots(board.red_goals), spots(board.pits), spots(board.deep),
+             spots(board.ice), spots(board.thin), pairs(board.wind),
+             spots(board.plates), spots(board.doors),
+             pairs(board.portals, spot), pairs(board.flaps),
+             spots(board.buttons), pairs(board.loot), spot(st.player),
+             spots(st.boxes), spots(st.red), spot(st.twin),
+             [(ITEM_KEYS[k], n) for k, n in enumerate(board.items0) if n]]
+    if board.items0[BOMB] or BOMB in board.loot.values():
+        parts.append(('cut', spots(board.walls - board.void - board.frame)))
+    if board.echo_limit and board.echo_pads:
+        parts.append(('echo', board.echo_limit, spots(board.echo_pads)))
+    if board.dark:
+        parts.append(('dark', board.dark))
+    return hashlib.sha1(repr(parts).encode('ascii')).hexdigest()[:12]

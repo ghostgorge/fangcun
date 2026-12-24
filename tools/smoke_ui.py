@@ -25,9 +25,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
 import pygame
 
 import fangcun.ui.app as app
+from fangcun.levels.workshop import Sheet
 from fangcun.ui.i18n import CHAPTERS, S
+from fangcun.ui.workshop import TOOLS
 
 SCENES = ('menu', 'chapters', 'codex', 'settings')
+# everything the workshop may say in a toast
+SAYS = ('shared', 'share_failed', 'import_none', 'import_big', 'w_player',
+        'w_goal', 'w_boxes', 'w_colour', 'w_portal', 'w_done', 'check_lost',
+        'check_gave_up', 'arrange_none', 'saved', 'migrated_new',
+        'migrated_kept')
 
 
 class Probe(object):
@@ -82,6 +89,50 @@ def check_scenes(_):
     return p.fails, 0
 
 
+def check_workshop(_):
+    p = Probe()
+    g = p.g
+    for b in ('', '; dark: 2\n; items: glue=1,lamp=2\n'):
+        for body in ('#####\n#@$.#\n#####', '#####\n# $.#\n#####',
+                     '; par: 12\n; rating: 1700\n#####\n#@*E#\n#####',
+                     '; theme: 17\n########\n#@$1 .r#\n########'):
+            g.drawer.sheets.append(Sheet.from_text(b + body))
+    g.drawer.sheets[0].name = '剪' * 14
+    g.drawer.sheets[1].name = 'W' * 14
+    for g.lang.code in ('zh', 'en'):
+        g.scene = 'mine'
+        for g.mine_i in range(len(g.drawer.sheets) + 1):
+            p.draw('mine')
+        g.mine_do('delete')
+        p.draw('mine')
+        g.scene = 'edit'
+        for s in g.drawer.sheets:
+            g.sheet, g.table_img = s, None
+            p.draw('edit')
+        g.sheet = s = g.drawer.sheets[2]
+        for s.glance in (True, False):
+            p.draw('edit')
+        g.sheet = g.drawer.sheets[0]
+        p.g.save.clear_level(g.key_of_sheet(g.sheet), 123, 1)
+        for g.typing in (True, False):
+            p.draw('edit')
+        for g.tool in range(len(TOOLS)):
+            p.draw('edit')
+        for kind in ('check', 'arrange'):
+            g.start_task(kind)
+            p.draw('edit')
+            g.stop_task()
+        for key in SAYS:
+            g.set_toast(g._t(key), 900)
+            p.draw('toast ' + key)
+        for args in (('imported', 99), ('arranged', 999),
+                     ('shared_file', '~/.fangcun/share_01234567.xsb')):
+            g.set_toast(g._t(*args), 900)
+            p.draw('toast ' + args[0])
+        g.toast_t = 0
+    return p.fails, 0
+
+
 def check_chapter(ch):
     p = Probe()
     g = p.g
@@ -118,8 +169,9 @@ def main():
     args = ap.parse_args()
     with ProcessPoolExecutor(args.jobs) as pool:
         first = pool.submit(check_scenes, 0)
+        second = pool.submit(check_workshop, 0)
         results = list(pool.map(check_chapter, sorted(CHAPTERS)))
-        results.append(first.result())
+        results += [first.result(), second.result()]
     fails = [f for r in results for f in r[0]]
     print('levels finished for three stars: %d' % sum(r[1] for r in results))
     if fails:

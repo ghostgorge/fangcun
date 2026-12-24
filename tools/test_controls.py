@@ -43,12 +43,29 @@ def main():
     app.save_path = lambda: path
 
     print('--- save migration ---')
+    screen = pygame.display.set_mode((app.W, app.H))
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump({'library': 3, 'levels': {
+            '1-1': {'best': 21, 'stars': 3, 'cleared': True},
+            '11-2': {'best': 99, 'stars': 1, 'cleared': True},
+            '99-9': {'best': 1}}, 'progress': {'4-1': {'line': 'rr', 'hint': 0}}}, f)
+    g = app.Game(screen)
+    here = dict((b.key or g.key_of(b), b) for b in g.levels)
+    gate = [b for b in g.levels if g.save.rec(g.key_of(b)).get('best') == 99]
+    check('scores of version 3 moved along with their levels',
+          g.save.rec(g.key_of(g.levels[0])).get('stars') == 3
+          and all(k in here for k in g.save.data['levels'])
+          and [b.chapter for b in gate] == [13]
+          and list(g.save.data['progress'].values()) ==
+          [{'line': 'rr', 'hint': 0}])
+    check('and what was reached stays open', g.toast
+          and all(g.unlocked(b.chapter) for b in gate))
     with open(path, 'w', encoding='utf-8') as f:
         json.dump({'levels': {'1-1': {'best': 9, 'stars': 3}},
                    'lang': 'en', 'all_unlocked': True}, f)
-    g = app.Game(pygame.display.set_mode((app.W, app.H)))
+    g = app.Game(screen)
     check('old records are kept, but not applied to new levels',
-          g.save.rec('1-1') == {} and
+          not g.save.data['levels'] and
           g.save.data['levels_v1']['1-1']['best'] == 9)
     check('settings survive', g.lang.code == 'en' and
           g.save.data['all_unlocked'])
@@ -83,13 +100,13 @@ def main():
     click((app.W // 2, 660))
     run(1500)
     check('locked chapters stay shut', g.scene == 'chapters' and g.toast)
-    click((150, 210))
+    click((130, 210))
     run(1500)
     check('clicking a chapter opens it', g.scene == 'levels')
     click((250, 270))
     run(1500)
     check('clicking a level starts it', g.scene == 'play' and
-          g.key_of(g.board) == '1-1')
+          (g.board.chapter, g.board.index) == (1, 1))
     check('a new mechanic explains itself first',
           g.lesson is not None and g.lesson.key == 'c_box')
     run(6000)

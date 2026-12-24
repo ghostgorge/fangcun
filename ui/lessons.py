@@ -11,8 +11,10 @@ Nothing in a lesson can drift away from the game, because it is the game.
 
 import pygame
 
-from ..core.board import PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH
+from ..core.board import (PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH,
+                          GLUE)
 from ..core.rules import step_game, start_recording, finish_recording
+from ..core.sight import lit_cells
 from ..levels.loader import parse_level, parse_solution
 from . import theme
 from .render import Renderer
@@ -104,6 +106,19 @@ LESSONS = {
 #######
 #@o $.#
 #######""", 'kRRRR'),
+    'c_glue': ('glue', """
+; items: glue=1
+#########
+#@$$o   #
+#   o   #
+#########""", 'gRRRRR'),
+    'c_dark': ('lamp', """
+; dark: 1
+###########
+#@   L    #
+#  ### ## #
+#   $ .   #
+###########""", 'RRRRRlDDRRRUULLL'),
     'c_twin': ('twin', """
 ###########
 #@$ .#. $M#
@@ -117,7 +132,7 @@ LESSONS = {
 }
 
 _ITEMS = {PULL: 'c_pull', BOMB: 'c_bomb', ANCHOR: 'c_anchor', SWAP: 'c_swap',
-          FAN: 'c_fan', DYE: 'c_dye', PATCH: 'c_patch'}
+          FAN: 'c_fan', DYE: 'c_dye', PATCH: 'c_patch', GLUE: 'c_glue'}
 
 
 def needed(board):
@@ -133,6 +148,8 @@ def needed(board):
     for slot in sorted(_ITEMS):
         if board.items0[slot] or slot in board.loot.values():
             out.append(_ITEMS[slot])
+    if board.dark:
+        out.append('c_dark')
     if board.start_state.twin >= 0:
         out.append('c_twin')
     if board.echo_pads and board.echo_limit:
@@ -165,7 +182,7 @@ class LessonStage(object):
         self.surface = pygame.Surface(size).convert()
         self.rend = Renderer(self.surface)
         self.board = parse_level(text.strip('\n'))
-        self.board.chapter = chapter
+        self.board.chapter = 11 if self.board.dark else chapter
         self.board.index = 1
         self.script = unfold(parse_solution(line))
         self.rewind()
@@ -177,6 +194,7 @@ class LessonStage(object):
         self.todo = list(self.script)
         self.wait = self.REST * .6
         w, h = self.surface.get_size()
+        self.rend.known = set()
         self.rend.reset(b, self.state, pygame.Rect(10, 0, w - 20, h - 26),
                         intro=False)
 
@@ -213,7 +231,9 @@ class LessonStage(object):
     def draw(self):
         th = theme.of(self.board.chapter)
         self.surface.fill(th.hills[0] if th.dark else th.sky)
-        self.rend.draw(self.board, self.state)
+        self.rend.draw(self.board, self.state,
+                       lit=lit_cells(self.board, self.state)
+                       if self.board.dark else None)
         if self.state.rec is not None:
             r = self.surface.get_rect().inflate(-12, -12)
             pygame.draw.rect(self.surface, theme.RED, r, 4, border_radius=12)

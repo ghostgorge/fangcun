@@ -21,13 +21,16 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 
+from fangcun.levels.loader import (load_file, parse_level, fingerprint,
+                                   LevelError)
 from fangcun.tools.test_forge import compile_forge
 
 RECIPES = os.path.join(HERE, 'forge', 'recipes.txt')
 LIBRARY = os.path.join(os.path.dirname(HERE), 'levels', 'data',
                        'chapters.xsb')
 CARRIED = ('name', 'name_en')               # recipe headers kept in the level
-PRODUCED = ('par', 'rating', 'items', 'echo', 'solution')
+PRODUCED = ('par', 'rating', 'items', 'echo', 'dark',
+            'solution')
 PER_CHAPTER = 6
 
 
@@ -75,9 +78,12 @@ def target(tag):
     """(low, high, longest): the measured difficulty wanted at this place in
     the library, and how many steps it may take to get there.  The curve
     climbs from the first level to the last without falling back between
-    chapters; solver/rating.py says what the number means."""
+    chapters; solver/rating.py says what the number means.  Glue, pinwheels
+    and night come one after another and are new to the hands, so over
+    those three chapters it climbs at a third of the pace."""
     ch, i = order(tag)
     n = (ch - 1) * PER_CHAPTER + i - 1
+    n = n if n < 54 else 54 + (n - 54) / 3.0 if n < 72 else n - 12
     want = 500 + 12 * n + .016 * n * n
     return int(want - 20), int(want + 30), int(24 + .042 * want)
 
@@ -94,16 +100,28 @@ def brief(tag, recipe, seed=0):
                       '; longest: %d' % longest] + recipe)
 
 
-def running_order(folder, recipes):
+def shipped():
+    """Fingerprints of the boards that are in the game now."""
+    try:
+        return set(fingerprint(b) for b in load_file(LIBRARY))
+    except (IOError, OSError, LevelError):
+        return set()
+
+
+def running_order(folder, recipes, keep=()):
     """[(final tag, recipe tag, lines)]: one candidate per recipe so that
     the difficulty rises strictly over the whole library, chapters staying
-    together, with the best total score.  None if that cannot be done."""
+    together, with the best total score.  None if that cannot be done.
+    Boards in ``keep`` go first wherever they fit in: people have earned
+    stars on them."""
     best = {-1: (0.0, None)}         # last rating so far -> (score, picks)
     for ch in sorted(set(order(t)[0] for t in recipes)):
         tags = [t for t in sorted(recipes, key=order) if order(t)[0] == ch]
         pool = []
         for bit, t in enumerate(tags):
-            pool += [(int(header(l)['rating']), 1 << bit, s, t, l)
+            pool += [(int(header(l)['rating']), 1 << bit,
+                      s + 1e6 * (keep and fingerprint(parse_level(
+                          '\n'.join(l))) in keep), t, l)
                      for s, l in candidates(folder, t)]
         pool.sort(key=lambda p: p[:3])
         # (recipes used, last rating) -> (score, picks); picks are a linked
@@ -142,9 +160,12 @@ def assemble(folder, recipes):
     if missing:
         print('no candidate for: ' + ', '.join(missing))
         return 1
-    chosen = running_order(folder, recipes)
+    old = shipped()
+    chosen = running_order(folder, recipes, old)
     if chosen is None:
         return 1
+    print('%d of %d boards stay' % (len([1 for _, _, l in chosen if
+          fingerprint(parse_level('\n'.join(l))) in old]), len(old)))
     out = ['; FANGCUN level library',
            '; outlines and ideas by hand (tools/forge/recipes.txt), piece',
            '; placement by the forge, every level re-solved by verify_library.',

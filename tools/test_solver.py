@@ -21,7 +21,22 @@ from fangcun.levels.loader import parse_level, LevelError, format_solution
 from fangcun.solver.search import Solver, replay
 
 TERRAIN = '####~~oOt^v<>p|FfB12E'
-ITEMS = 'HSXNDKA'
+ITEMS = 'HSXNDKAGG'
+
+
+def glue_level(rng):
+    """Boxes and glue in a small room with corners to get stuck in."""
+    w, h = rng.randint(3, 5), rng.randint(3, 4)
+    goals = rng.randint(2, 3)
+    bag = ['@'] + ['$'] * goals + ['.'] * goals
+    bag += rng.sample('##oo~~t>vHN$', rng.randint(1, 3))
+    bag = bag[:w * h]
+    cells = [' '] * (w * h)
+    for spot, ch in zip(rng.sample(range(w * h), len(bag)), bag):
+        cells[spot] = ch
+    rows = [''.join(cells[y * w:(y + 1) * w]) for y in range(h)]
+    return '\n'.join(['; items: glue=1', '#' * (w + 2)] +
+                     ['#%s#' % r for r in rows] + ['#' * (w + 2)])
 
 
 def random_level(rng):
@@ -45,7 +60,7 @@ def random_level(rng):
     head = []
     if rng.random() < .3:
         head = ['; items: %s=1' % rng.choice(
-            ('pull', 'bomb', 'swap', 'fan', 'dye', 'patch'))]
+            ('pull', 'bomb', 'swap', 'fan', 'dye', 'patch', 'glue', 'glue'))]
     if 'E' in bag:
         head.append('; echo: 2')
     return '\n'.join(head + rows)
@@ -54,10 +69,10 @@ def random_level(rng):
 def main():
     boards = int(sys.argv[1]) if len(sys.argv) > 1 else 400
     rng = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
-    solved = hopeless = skipped = 0
+    solved = hopeless = skipped = glued = 0
     fast = slow = 0
     while solved + hopeless < boards:
-        text = random_level(rng)
+        text = (glue_level if rng.random() < .4 else random_level)(rng)
         try:
             board = parse_level(text)
         except LevelError:
@@ -81,10 +96,11 @@ def main():
             print(text)
             print('SOLUTION DOES NOT WIN')
             return 1
+        glued += got is not None and any(a[0] == 'glue' for a in got)
         solved += want is not None
         hopeless += want is None
-    print('%d solvable and %d hopeless boards agree (%d too big to check); '
-          'nodes %d instead of %d' % (solved, hopeless, skipped, fast, slow))
+    print('%d solvable (%d with glue) and %d hopeless boards agree (%d too big to check); '
+          'nodes %d instead of %d' % (solved, glued, hopeless, skipped, fast, slow))
     return 0
 
 

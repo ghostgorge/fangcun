@@ -27,8 +27,8 @@ the engine's own account instead of re-deriving a second one; it never
 influences the result.
 """
 
-from .board import (DIRS, PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH, AIMED,
-                    ITEM_KEYS, opposite, mirrored)
+from .board import (DIRS, PULL, BOMB, ANCHOR, SWAP, FAN, DYE, PATCH, GLUE,
+                    LAMP, AIMED, ITEM_KEYS, opposite, mirrored)
 
 BODIES = ('player', 'twin', 'echo')   # also the names of the State fields
 
@@ -139,6 +139,9 @@ def _glide(board, st, start, direction, boxes, mover, momentum=False,
 
 def _shove(board, st, cell, direction, trace=None, blown=False):
     """Set the box at ``cell`` moving.  New State, or None if it is stuck."""
+    mate = st.mate(cell)
+    if mate >= 0:
+        return _shove_pair(board, st, (cell, mate), direction, trace, blown)
     path = None if trace is None else []
     rest = st.boxes - {cell}
     res = _glide(board, st, cell, direction, rest, 'box', path=path,
@@ -156,6 +159,67 @@ def _shove(board, st, cell, direction, trace=None, blown=False):
         if dest != FELL:
             red = red | {dest}
     return st._replace(boxes=boxes, red=red, pits=pits, half=half)
+
+
+def _pair_fits(board, st, pair, there, others):
+    """Can a glued pair stand on ``there``, coming from ``pair``?  A cell one
+    half leaves is free for the other: it holds doors and flaps down."""
+    for c in there:
+        if c in pair:
+            continue
+        if board.blocked(c, st) or c in others or _body_at(st, c, 'box'):
+            return False
+    return True
+
+
+def _drop(board, pits, half, c):
+    """One box goes down the pit at c."""
+    if c in board.deep and c not in half:
+        return pits, half | {c}
+    return pits - {c}, half - {c}
+
+
+def _shove_pair(board, st, pair, direction, trace=None, blown=False):
+    """Two glued boxes move as one stiff piece.
+
+    It is too heavy for a pinwheel and too long for a portal, so both are
+    plain floor to it.  It slides only while BOTH halves are on ice, and a
+    half that hangs over a pit is held up by the other: they go down only
+    when nothing is left to rest on.
+    """
+    step = board.deltas[direction]
+    others = st.boxes.difference(pair)
+    pits, half = st.pits, st.half
+    at, paths = pair, ([], [])
+    while True:
+        there = (at[0] + step, at[1] + step)
+        if not _pair_fits(board, st, at, there, others):
+            break
+        at = there
+        sunk = at[0] in pits and at[1] in pits
+        for k in (0, 1):
+            paths[k].append((at[k], 'fall' if sunk else 'step'))
+        if sunk:
+            break
+        if not blown and not (at[0] in board.ice and at[1] in board.ice):
+            break
+    if at == pair:
+        return None
+    sunk = at[0] in pits and at[1] in pits
+    if trace is not None:
+        for k in (0, 1):
+            trace.append(('box', pair[k], paths[k]))
+    boxes, red = others, st.red.difference(pair)
+    glue = [p for p in st.glue if pair[0] not in p]
+    if sunk:
+        for c in at:
+            pits, half = _drop(board, pits, half, c)
+    else:
+        boxes = others.union(at)
+        red = red.union(at[k] for k in (0, 1) if pair[k] in st.red)
+        glue.append((min(at), max(at)))
+    return st._replace(boxes=boxes, red=red, pits=pits, half=half,
+                       glue=tuple(sorted(glue)))
 
 
 # ------------------------------------------------------------- main move
@@ -235,7 +299,8 @@ def _spend(st, slot):
 
 
 def try_pull(board, st, direction):
-    """Thread: step forward while dragging the box behind you."""
+    """Thread: step forward while dragging the box behind you, and whatever
+    is glued to it."""
     if st.items[PULL] <= 0:
         return None
     back = st.player + board.deltas[opposite(direction)]
@@ -246,12 +311,22 @@ def try_pull(board, st, direction):
         return None
     if _body_at(st, front, 'player') or _headwind(board, front, direction):
         return None
-    boxes = (st.boxes - {back}) | {st.player}
-    red = st.red
-    if back in red:
-        red = (red - {back}) | {st.player}
-    return st._replace(player=front, boxes=boxes, red=red,
-                       items=_spend(st, PULL))
+    old, glue = (back,), st.glue
+    mate = st.mate(back)
+    if mate >= 0:
+        old = (back, mate)
+    new = tuple(c + board.deltas[direction] for c in old)
+    if mate >= 0:
+        if not _pair_fits(board, st, old + (st.player,), new,
+                          st.boxes.difference(old)):
+            return None
+        glue = tuple(sorted([p for p in glue if back not in p] +
+                            [(min(new), max(new))]))
+    return st._replace(
+        player=front, boxes=st.boxes.difference(old).union(new),
+        red=st.red.difference(old).union(
+            new[k] for k in range(len(old)) if old[k] in st.red),
+        glue=glue, items=_spend(st, PULL))
 
 
 def try_bomb(board, st, direction):
@@ -300,11 +375,12 @@ def _in_sight(board, st, direction):
 
 def try_swap(board, st, direction):
     """Swap charm: trade places with the first box in line of sight.  Both
-    sides simply appear, so nothing slides afterwards."""
+    sides simply appear, so nothing slides afterwards.  Glue is stronger
+    than the charm."""
     if st.items[SWAP] <= 0:
         return None
     pos = _in_sight(board, st, direction)
-    if pos is None:
+    if pos is None or st.mate(pos) >= 0:
         return None
     boxes = (st.boxes - {pos}) | {st.player}
     red = st.red
@@ -343,14 +419,34 @@ def try_patch(board, st, direction):
     if st.items[PATCH] <= 0:
         return None
     pos = st.player + board.deltas[direction]
-    if pos not in st.pits:
+    if pos not in st.pits or pos in st.boxes:
         return None
-    pits, half = st.pits, st.half
-    if pos in board.deep and pos not in half:
-        half = half | {pos}
-    else:
-        pits, half = pits - {pos}, half - {pos}
+    pits, half = _drop(board, st.pits, st.half, pos)
     return st._replace(pits=pits, half=half, items=_spend(st, PATCH))
+
+
+def try_glue(board, st, direction):
+    """Glue: the box in front sticks to the one right behind it, for good.
+    A box takes glue once: there are pairs, never longer chains."""
+    if st.items[GLUE] <= 0:
+        return None
+    near = st.player + board.deltas[direction]
+    far = near + board.deltas[direction]
+    if near not in st.boxes or far not in st.boxes:
+        return None
+    if st.mate(near) >= 0 or st.mate(far) >= 0:
+        return None
+    pair = (min(near, far), max(near, far))
+    return st._replace(glue=tuple(sorted(st.glue + (pair,))),
+                       items=_spend(st, GLUE))
+
+
+def try_lamp(board, st):
+    """Lantern: hang it right here.  It gives light and nothing else, so it
+    costs no move either (see action_cost)."""
+    if st.items[LAMP] <= 0 or st.player in st.lamps:
+        return None
+    return st._replace(lamps=st.lamps | {st.player}, items=_spend(st, LAMP))
 
 
 # ------------------------------------------------------------------ echo
@@ -445,15 +541,16 @@ def _settle(board, before, st):
 
 
 _ITEM_USE = {'pull': try_pull, 'bomb': try_bomb, 'swap': try_swap,
-             'dye': try_dye, 'patch': try_patch}
+             'dye': try_dye, 'patch': try_patch, 'glue': try_glue}
 
 
 def step_game(board, st, action, trace=None):
     """Play one whole turn.  Returns a new State or None.
 
     action is one of:
-        ('move', d) ('anchor',)
+        ('move', d) ('anchor',) ('lamp',)
         ('pull', d) ('bomb', d) ('swap', d) ('fan', d) ('dye', d) ('patch', d)
+        ('glue', d)
         ('echo', seq)   -- record seq from this pad and rewind, in one go
     """
     kind = action[0]
@@ -479,6 +576,8 @@ def step_game(board, st, action, trace=None):
         return finish_recording(st, action[1])
     elif st.rec is not None:
         return None                 # the tape only records footsteps
+    elif kind == 'lamp':
+        return try_lamp(board, st)  # not a turn: nothing else happens
     elif kind == 'anchor':
         nxt = try_anchor(board, st)
     elif kind == 'fan':
@@ -494,7 +593,10 @@ def step_game(board, st, action, trace=None):
 
 
 def action_cost(action):
-    """Moves shown on the counter.  Recording costs what was walked."""
+    """Moves shown on the counter.  Recording costs what was walked, and
+    putting up a light is free: seeing better must not cost a star."""
+    if action[0] == 'lamp':
+        return 0
     return len(action[1]) if action[0] == 'echo' else 1
 
 
@@ -503,7 +605,8 @@ def line_cost(actions):
 
 
 def legal_actions(board, st):
-    """Every (action, next_state) from here, echo recordings excluded."""
+    """Every (action, next_state) from here that changes the puzzle: echo
+    recordings and lanterns excluded."""
     out = []
     for d in DIRS:
         nxt = step_game(board, st, ('move', d))

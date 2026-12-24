@@ -43,7 +43,7 @@ DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
     __file__))), 'levels', 'data', 'chapters.xsb')
 
 
-LEVELS = 90
+LEVELS = 102
 BOT_CAP = 0.25                 # share of mindless runs that may win
 
 

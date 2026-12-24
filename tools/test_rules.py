@@ -8,9 +8,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 
 from fangcun.core.board import (UP, DOWN, LEFT, RIGHT, PULL, BOMB, ANCHOR,
-                                SWAP, DIR_FROM_NAME)
+                                SWAP, LAMP, DIR_FROM_NAME)
 from fangcun.core.rules import (step_game, start_recording, finish_recording,
                                 echo_sequences, action_cost, line_cost)
+from fangcun.core.sight import lit_cells
 from fangcun.levels.loader import (parse_level, render_ascii, LevelError,
                                    format_solution, parse_solution)
 from fangcun.solver.deadlock import DeadlockTable
@@ -526,9 +527,181 @@ sol, info = solve_board(b)
 check('finds the optimum', info['cost'] == 3 and replay(b, sol).is_won(b))
 line = [('move', RIGHT), ('pull', UP), ('bomb', DOWN), ('swap', LEFT),
         ('fan', UP), ('dye', LEFT), ('patch', DOWN),
-        ('anchor',), ('echo', (RIGHT, UP)), ('move', DOWN)]
+        ('glue', UP), ('lamp',), ('anchor',), ('echo', (RIGHT, UP)), ('move', DOWN)]
 check('solutions survive writing and reading',
       list(parse_solution(format_solution(line))) == line)
+
+section('glue')
+
+
+def act(board, line, st=None):
+    """Play actions written the way solutions are."""
+    st = st or board.start_state
+    for a in parse_solution(line):
+        st = step_game(board, st, a)
+        if st is None:
+            return None
+    return st
+
+
+b = parse_level("""
+; items: glue=2
+########
+# @$$ .#
+#    $.#
+########
+""")
+st = act(b, 'gR')
+check('sticks two boxes in a row', st.glue == (
+    (cell(b, 3, 1), cell(b, 4, 1)),) and sum(st.items) == 1)
+check('needs a second box right behind', act(b, 'gL') is None
+      and act(b, 'gU') is None)
+check('a box takes glue only once', act(b, 'gRgR') is None)
+st = act(b, 'gRR')
+check('the pair moves as one', st is not None
+      and xs(b, st.boxes) == [4, 5, 5])
+check('and both halves have to fit', act(b, 'gRRRR') is None)
+b = parse_level("""
+; items: glue=1
+#######
+#     #
+#  $  #
+#. $ .#
+#  @  #
+#     #
+#######
+""")
+check('two boxes in a row do not move without glue',
+      act(b, 'U') is None and act(b, 'gUU') is not None)
+st = act(b, 'gURUL')
+check('a pair moves sideways too',
+      sorted(at(b, c) for c in st.boxes) == [(2, 2), (2, 3)])
+
+b = parse_level("""
+; items: glue=1
+########
+#@$$~~~#
+# ..   #
+########
+""")
+check('slides only while both halves are on ice',
+      xs(b, act(b, 'gRR').boxes) == [3, 4]
+      and xs(b, act(b, 'gRRR').boxes) == [5, 6])
+b = parse_level("""
+; items: glue=1
+#########
+#@$$o   #
+# ..    #
+#########
+""")
+st = act(b, 'gRR')
+check('a pair bridges a pit', st.pits and xs(b, st.boxes) == [3, 4])
+check('and nobody walks under it', act(b, 'gRRR').pits
+      and xs(b, act(b, 'gRRR').boxes) == [4, 5])
+b = parse_level("""
+; items: glue=1
+#########
+#@$$oO  #
+#$$..   #
+#########
+""")
+st = act(b, 'gRRR')
+check('over two pits it goes down', len(st.boxes) == 2 and not st.glue
+      and [at(b, c) for c in st.pits] == [(5, 1)] and st.half == st.pits)
+b = parse_level("""
+; items: glue=1
+#########
+#@$$1>  #
+# ..  2 #
+#########
+""")
+check('portals and pinwheels are plain floor to it',
+      xs(b, act(b, 'gRR').boxes) == [3, 4]
+      and xs(b, act(b, 'gRRRR').boxes) == [5, 6])
+b = parse_level("""
+; items: glue=1,pull=1,swap=1,fan=1
+########
+#      #
+# $$@  #
+#..    #
+########
+""")
+st = act(b, 'gLpR')
+check('the thread drags the whole pair', xs(b, st.boxes) == [3, 4]
+      and at(b, st.player) == (5, 2) and len(st.glue) == 1)
+check('the charm does not tear glue', act(b, 'gLsL') is None
+      and act(b, 'sL') is not None)
+check('the fan blows both', xs(b, act(b, 'gLfL').boxes) == [1, 2])
+b = parse_level("""
+; items: glue=1
+########
+#@$rR.##
+########
+""")
+st = act(b, 'gRR')
+check('each half keeps its colour', xs(b, st.red) == [4]
+      and xs(b, st.boxes) == [3, 4])
+b = parse_level("""
+; items: glue=1
+######
+#@$ .#
+# $ .#
+#    #
+######
+""")
+check('a pair in a corner is not given up',
+      not DeadlockTable(b).is_dead(act(b, 'DLUgR') or b.start_state))
+sol, info = solve_board(b)
+check('solver handles glue', sol is not None and replay(b, sol).is_won(b))
+
+section('darkness')
+b = parse_level("""
+; dark: 1
+; items: lamp=1
+##########
+#@    #  #
+#  $ .#  #
+#    L   #
+##########
+""")
+st = b.start_state
+seen = lit_cells(b, st)
+check('one sees the cells next to oneself', cell(b, 2, 1) in seen
+      and cell(b, 1, 2) in seen and cell(b, 3, 1) not in seen)
+check('and the walls around them', cell(b, 0, 1) in seen
+      and cell(b, 0, 0) in seen)
+nxt = act(b, 'Rl')
+check('a lantern lights more and stays', cell(b, 5, 1) in lit_cells(b, nxt)
+      and nxt.lamps == frozenset([cell(b, 2, 1)]) and nxt.items[LAMP] == 0
+      and cell(b, 5, 1) in lit_cells(b, act(b, 'LD', nxt)))
+check('hanging one is free', line_cost(parse_solution('Rl')) == 1)
+check('only one per cell', act(b, 'll') is None)
+check('to a solver light does not exist',
+      nxt.plain(b) == act(b, 'R').plain(b)
+      and not nxt.plain(b).items[LAMP] and not nxt.plain(b).loot)
+sol, info = solve_board(b)
+check('so solutions never hang one', sol and ('lamp',) not in sol)
+b = parse_level("""
+; dark: 2
+; items: lamp=1
+#######
+#@#  .#
+# # $ #
+# #   #
+# #   #
+#     #
+#######
+""")
+seen = lit_cells(b, act(b, 'l'))
+check('light does not go through walls', cell(b, 1, 4) in seen
+      and cell(b, 2, 2) in seen and cell(b, 3, 1) not in seen)
+b = parse_level("""
+#####
+#@$.#
+#####
+""")
+check('by day everything is lit', len(lit_cells(b, b.start_state))
+      == b.width * b.height)
 
 section('loader')
 for name, text in (

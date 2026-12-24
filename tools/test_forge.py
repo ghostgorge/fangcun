@@ -6,7 +6,7 @@ Plays random games on random boards crammed with every mechanic, in both
 engines, and compares the complete state after every action.  A disagreement
 is always a forge bug -- rules.py is the arbiter.
 
-Run:  python -m fangcun.tools.test_forge [boards] [path/to/forge]
+Run:  python -m fangcun.tools.test_forge [boards] [path/to/forge] [seed]
 Needs g++ unless a compiled forge is given.
 """
 
@@ -19,13 +19,14 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 
-from fangcun.core.board import DIR_FROM_NAME, DIR_NAMES
+from fangcun.core.board import DIR_FROM_NAME, DIR_NAMES, LAMP
 from fangcun.core.rules import step_game, echo_sequences, line_cost
 from fangcun.levels.loader import parse_level, LevelError, format_solution, parse_solution
 from fangcun.solver.rating import measure, at_a_glance
 from fangcun.solver.search import solve_board
 
-KINDS = ('move', 'pull', 'bomb', 'swap', 'fan', 'dye', 'patch')
+KINDS = ('move', 'pull', 'bomb', 'swap', 'fan', 'dye', 'patch', 'glue')
+PIN = 4 * len(KINDS)
 
 
 def compile_forge(folder):
@@ -38,7 +39,7 @@ def compile_forge(folder):
 def random_level(rng, dense=True):
     w, h = rng.randint(4, 8), rng.randint(3, 6)
     cells = [' '] * (w * h)
-    bag = ['@'] + ['$'] * rng.randint(1, 3) + ['.'] * rng.randint(0, 1)
+    bag = ['@'] + ['$'] * rng.randint(1, 4) + ['.'] * rng.randint(0, 1)
     if rng.random() < .5:
         bag += ['r'] * rng.randint(1, 2) + ['R'] * rng.randint(0, 1)
     if rng.random() < .5:
@@ -46,7 +47,7 @@ def random_level(rng, dense=True):
     bag += rng.sample(['P', 'T', 'b'], rng.randint(0, 2))
     if rng.random() < .4:
         bag += ['1', '2'] * rng.randint(1, 2)
-    terrain = 'oOt~~~^v<>p|E##HSAXNDKFfFfBB' if dense else 'ot~^v<>p|#FfB'
+    terrain = 'oOt~~~^v<>p|E##HSAXNDKGFfFfBB' if dense else 'ot~^v<>p|#FfB'
     for _ in range(rng.randint(2, max(2, w * h // 2))):
         bag.append(rng.choice(terrain))
     bag = bag[:w * h]
@@ -60,9 +61,24 @@ def random_level(rng, dense=True):
     head = ['; echo: %d' % rng.randint(0, 3)]
     if dense:
         head.append('; items: pull=%d,bomb=%d,anchor=%d,swap=%d,'
-                    'fan=%d,dye=%d,patch=%d' % tuple(
-                        rng.randint(0, 2) for _ in range(7)))
+                    'fan=%d,dye=%d,patch=%d,glue=%d' % tuple(
+                        rng.randint(0, 2) for _ in range(8)))
     return '\n'.join(head + rows)
+
+
+def glue_level(rng):
+    """Three or four boxes in a small room and glue in hand: random play
+    hardly ever sticks two together on a big crowded board."""
+    w, h = rng.randint(4, 6), rng.randint(3, 5)
+    bag = ['@'] + ['$'] * rng.randint(2, 4) + ['.'] * rng.randint(1, 3)
+    bag += [rng.choice('oO~~t^v<>p|#rR12Nb') for _ in range(rng.randint(0, 5))]
+    cells = [' '] * (w * h)
+    for s, ch in zip(rng.sample(range(w * h), min(len(bag), w * h)), bag):
+        cells[s] = ch
+    rows = [''.join(cells[y * w:(y + 1) * w]) for y in range(h)]
+    return '\n'.join(['; items: glue=%d,pull=%d,fan=%d' % (
+        rng.randint(1, 2), rng.randint(0, 1), rng.randint(0, 1)),
+        '#' * (w + 2)] + ['#%s#' % r for r in rows] + ['#' * (w + 2)])
 
 
 def dump(st):
@@ -70,9 +86,10 @@ def dump(st):
         return ','.join(str(c) for c in sorted(cells))
     return '|'.join([str(st.player), ls(st.boxes - st.red), ls(st.red),
                      ls(st.pits), ls(st.half), ls(st.thin), ls(st.blasted),
-                     ','.join(str(n) for n in st.items), ls(st.loot),
+                     ','.join(str(n) for n in st.items[:LAMP]), ls(st.loot),
                      str(st.flip), str(st.anchor), str(st.twin), str(st.echo),
-                     ','.join(str(d) for d in st.equeue)])
+                     ','.join(str(d) for d in st.equeue),
+                     ','.join('%d,%d' % p for p in st.glue)])
 
 
 def compare_play(forge, text, seed, steps):
@@ -96,8 +113,10 @@ def compare_play(forge, text, seed, steps):
             nxt, legal = step_game(board, st, action), True
         else:
             a, legal = int(head), rest == '1'
-            action = ('anchor',) if a == 28 else (KINDS[a // 4], a % 4)
+            action = ('anchor',) if a == PIN else (KINDS[a // 4], a % 4)
             nxt = step_game(board, st, action)
+            if action[0] == 'glue' and len(st.glue) == 2:
+                nxt = None                 # the forge keeps two pairs at most
         if (nxt is not None) != legal:
             return done, 'turn %d %r: legal c++ %s py %s' % (
                 n, action, legal, nxt is not None)
@@ -141,10 +160,11 @@ def main():
     boards = int(sys.argv[1]) if len(sys.argv) > 1 else 1500
     tmp = tempfile.mkdtemp(prefix='fangcun_forge_')
     forge = sys.argv[2] if len(sys.argv) > 2 else compile_forge(tmp)
-    rng = random.Random(20240)
+    rng = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 20240)
     turns = solved = played = 0
     for n in range(boards):
-        text = random_level(rng, dense=n % 3 != 0)
+        text = glue_level(rng) if n % 4 == 1 else \
+            random_level(rng, dense=n % 3 != 0)
         try:
             parse_level(text)
         except LevelError:
@@ -152,7 +172,7 @@ def main():
         played += 1
         got, err = compare_play(forge, text, n + 1, 60)
         turns += got
-        if err is None and n % 3 == 0:
+        if err is None and (n % 3 == 0 or n % 4 == 1):
             ok, err = compare_solve(forge, text)
             solved += ok
         if err:

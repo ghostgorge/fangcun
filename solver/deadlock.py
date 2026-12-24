@@ -20,13 +20,13 @@ a real no.
 """
 
 from ..core.board import (UP, DOWN, LEFT, RIGHT, DIRS, PULL, BOMB, SWAP,
-                          FAN, DYE, opposite)
+                          FAN, DYE, GLUE, opposite)
 
 INF = float('inf')
 
 # Items that move a box, a wall or a colour some other way than by pushing.
 # The patch is not one of them: the tables count pits as filled already.
-WILD = (PULL, BOMB, SWAP, FAN, DYE)
+WILD = (PULL, BOMB, SWAP, FAN, DYE, GLUE)
 
 ANY_CUT = 'any'                        # push_tables(): scissors still in hand
 
@@ -38,6 +38,7 @@ class DeadlockTable(object):
         self.board = board
         self.plain_goals = board.goals - board.red_goals
         self.dist = {}                     # blasted walls -> goal -> table
+        self._loose = {}                   # the same for glued boxes
         self._dead = {}
         self.dead_cells = self._compute_dead_cells()
 
@@ -47,14 +48,48 @@ class DeadlockTable(object):
         """goal -> {cell: least pushes to bring a box from cell to goal}."""
         got = self.dist.get(blasted)
         if got is None:
-            gone = blasted
-            if blasted is ANY_CUT:
-                b = self.board
-                gone = b.walls - b.void - b.frame
-            got = dict((g, self._push_distances(g, gone))
+            got = dict((g, self._push_distances(g, self._solid(blasted)))
                        for g in self.board.goals)
             self.dist[blasted] = got
         return got
+
+    def loose_tables(self, blasted=frozenset()):
+        """goal -> {cell: least steps} for a box that is glued to another.
+
+        It may be moved from its mate's side, so there need not be room for
+        a pusher behind it, and pinwheels and portals mean nothing to it.
+        What is left is the plain distance, ice being free."""
+        got = self._loose.get(blasted)
+        if got is None:
+            solid = self._solid(blasted)
+            got = {}
+            for goal in self.board.goals:
+                dist, now, cost = {goal: 0}, [goal], 0
+                while now:
+                    later = []
+                    while now:
+                        cell = now.pop()
+                        if dist[cell] < cost:
+                            continue
+                        for d in self.board.deltas:
+                            prev = cell + d
+                            if prev in solid:
+                                continue
+                            c = 0 if prev in self.board.ice else 1
+                            if cost + c < dist.get(prev, INF):
+                                dist[prev] = cost + c
+                                (later if c else now).append(prev)
+                    now = later
+                    cost += 1
+                got[goal] = dist
+            self._loose[blasted] = got
+        return got
+
+    def _solid(self, blasted):
+        if blasted is ANY_CUT:
+            b = self.board
+            blasted = b.walls - b.void - b.frame
+        return self.board.walls - blasted
 
     def _edges_into(self, cell, solid):
         """(previous cell, cost) pairs: one box step that can end here.
@@ -79,8 +114,7 @@ class DeadlockTable(object):
                     continue               # nowhere for the pusher to stand
                 yield prev, 0 if carried or prev in b.ice else 1
 
-    def _push_distances(self, target, blasted):
-        solid = self.board.walls - blasted
+    def _push_distances(self, target, solid):
         dist = {target: 0}
         layer = [target]
         cost = 0
@@ -127,19 +161,24 @@ class DeadlockTable(object):
         return True
 
     def uses_left(self, st):
-        """(items that could still act on one box each, tables key): what
-        the player holds or could still pick up.  While scissors are among
-        it, every wall that could be cut counts as gone."""
+        """(boxes that items could still get hold of, tables key): what the
+        player holds or could still pick up.  Glue takes two boxes, and so
+        may a thread or a fan once boxes can come in pairs.  While scissors
+        are among it, every wall that could be cut counts as gone."""
         left = list(st.items)
         for cell in st.loot:
             left[self.board.loot[cell]] += 1
-        return (left[PULL] + left[SWAP] + left[FAN] + left[DYE],
+        both = 2 if st.glue or left[GLUE] else 1
+        return ((left[PULL] + left[FAN]) * both + 2 * left[GLUE]
+                + left[SWAP] + left[DYE],
                 ANY_CUT if left[BOMB] else st.blasted)
 
     def _frozen(self, st, box, boxes, seen):
         """A box is frozen if it cannot move on either axis, counting other
         frozen boxes as walls.  Recursion guarded by ``seen``."""
         b = self.board
+        if st.mate(box) >= 0:
+            return False                   # its mate may drag it along
         seen = seen | {box}
 
         def solid(cell):
@@ -163,7 +202,8 @@ class DeadlockTable(object):
         for box in boxes:
             if box in goals:
                 continue
-            useful = any(box in tables[g] for g in goals)
+            useful = st.mate(box) >= 0 or any(box in tables[g]
+                                              for g in goals)
             if useful and frozen_check:
                 useful = not self._frozen(st, box, st.boxes, frozenset())
             if not useful:
@@ -179,7 +219,7 @@ class DeadlockTable(object):
                 self.board.loot[c] == DYE for c in st.loot)):
             # colours can still change: only the total is certain
             return len(st.boxes) < len(self.board.goals)
-        key = (st.boxes, st.red, st.blasted, by_push)
+        key = (st.boxes, st.red, st.blasted, by_push, st.glue)
         got = self._dead.get(key)
         if got is None:
             tables = self.push_tables(st.blasted) if by_push else None
