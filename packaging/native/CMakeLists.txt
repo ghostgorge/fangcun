@@ -17,6 +17,7 @@ set(DEPS "" CACHE PATH "folder filled by fetch.sh")
 set(PG ${DEPS}/pygame/src_c)
 
 # ------------------------------------------------------------------- SDL
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)      # freetype asks for an old one
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)

@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 defaults:
   run:
     shell: bash
@@ -23,9 +27,9 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: {path: fangcun}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: {python-version: '3.13'}
       - run: pip install pygame==2.6.1 pyinstaller==6.16.0
       - name: Rules and controls on Windows
@@ -54,20 +58,20 @@ jobs:
           if ($p.HasExited) { throw "the game ended by itself" }
           if (-not (Select-String -Path $log -Pattern "levels loaded: 102")) { throw "no levels" }
           Stop-Process -Name fangcun
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: {name: windows, path: dist/fangcun.exe}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: {name: shots-windows, path: windows.png}
 
   android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: {path: fangcun}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: {python-version: '3.13'}
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with: {distribution: temurin, java-version: '17'}
       - name: Build
         run: |
@@ -77,7 +81,7 @@ jobs:
           fangcun/packaging/android/build.sh work fangcun.apk 2>&1 | grep -v "Building C\|Building CXX"
           test -f fangcun.apk
           cp work/unsigned.apk .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: |
@@ -97,7 +101,7 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash fangcun/packaging/android/try.sh fangcun.apk shots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: {name: shots-android, path: shots}
 
@@ -108,20 +112,20 @@ jobs:
       matrix:
         sdk: [device, simulator]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: {path: fangcun}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: {python-version: '3.13'}
       - name: Build
         run: |
           if [ ${{ matrix.sdk }} = simulator ]; then export TEST=1; fi
           fangcun/packaging/ios/build.sh work ${{ matrix.sdk }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.sdk == 'device'
         with: {name: ios, path: work/fangcun-ios.ipa}
       - name: Play it in the simulator
         if: matrix.sdk == 'simulator'
         run: fangcun/packaging/ios/try.sh work/fangcun.app shots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && matrix.sdk == 'simulator'
         with: {name: shots-ios, path: shots}
