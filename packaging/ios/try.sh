@@ -19,6 +19,20 @@ sleep 8; xcrun simctl io booted screenshot "$shots/1_title.png"
 cat "$log" "$shots/out.txt" "$shots/err.txt" || true
 grep -q "levels loaded: 102" "$log"
 
+# The same again with a few taps, see tap.py: is the picture drawn in all of
+# the screen's pixels, and do touches arrive in the right place?
+rm -f "$data/Documents/tap.txt" "$log"
+SIMCTL_CHILD_FANGCUN_RUN="$(cat "$(dirname "$0")/tap.py")" \
+    xcrun simctl launch --terminate-running-process booted $id
+for k in $(seq 45); do
+    sleep 2; grep -q "tap done" "$data/Documents/tap.txt" 2>/dev/null && break
+done
+sleep 1; xcrun simctl io booted screenshot "$shots/2_tapped.png"
+cat "$data/Documents/tap.txt"
+long=$(sips -g pixelHeight "$shots/2_tapped.png" | awk '/pixelHeight/ {print $2}')
+grep -q "^pixels $long " "$data/Documents/tap.txt"
+grep -q "^scene play steps 1$" "$data/Documents/tap.txt"
+
 # The tests that play the game by touch, inside the app itself.  They need
 # no window.  What Python prints goes to the system log on iOS, so it is
 # sent into a file instead.

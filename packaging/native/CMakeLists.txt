@@ -143,9 +143,10 @@ endif()
 if(APPLE)
   target_link_options(${APP} PRIVATE
     -Wl,-force_load,$<TARGET_FILE:SDL2-static> -Wl,-export_dynamic)
-elseif(ANDROID)
+else()
   target_link_options(${APP} PRIVATE -Wl,--whole-archive
     $<TARGET_FILE:SDL2-static> -Wl,--no-whole-archive)
+  set_target_properties(${APP} PROPERTIES ENABLE_EXPORTS ON)
 endif()
 target_link_libraries(${APP} PRIVATE python SDL2::SDL2main
                       SDL2::SDL2-static SDL2_ttf::SDL2_ttf-static
