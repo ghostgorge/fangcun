@@ -270,6 +270,47 @@ def main():
     check('a stroll goes round buttons', player() == (6, 1) and
           g.state.flip == 0)
 
+    print('--- glue and lanterns ---')
+    b = level("""
+; items: glue=1,lamp=1
+; dark: 1
+############
+#@ $$    ..#
+#          #
+#          #
+############
+""")
+    g.start_level(b)
+    run(2500)
+    check('at night one sees one step', b.idx(4, 2) not in g.lit()
+          and b.idx(3, 2) in g.lit())
+    seen = len(g.rend.known)
+    key(pygame.K_RIGHT)
+    check('and remembers', len(g.rend.known) > seen)
+    key(pygame.K_1)
+    key(pygame.K_RIGHT)
+    check('glue pastes two boxes together', len(g.state.glue) == 1
+          and g.moves == 2)
+    key(pygame.K_RIGHT)
+    run(300)
+    g.draw()
+    check('and they move as one', sorted(b.xy(i)[0] for i in g.state.boxes)
+          == [5, 6] and g.moves == 3)
+    lit = len(g.lit())
+    key(pygame.K_2)
+    check('a lantern is hung on the spot, for free', g.moves == 3
+          and len(g.state.lamps) == 1 and len(g.lit()) > lit)
+    for _ in range(4):
+        key(pygame.K_z)
+    check('undo takes all of it back', g.state == b.start_state)
+    click_cell(9, 3)
+    check('nobody walks to where nobody has looked', g.moves == 0)
+    for _ in range(3):
+        key(pygame.K_RIGHT)
+    key(pygame.K_1)
+    key(pygame.K_LEFT)
+    check('glue that holds nothing is not spent', g.state.items[7] == 1)
+
     print('--- echo ---')
     b = level("""
 ; echo: 3

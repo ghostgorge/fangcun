@@ -901,7 +901,9 @@ class Renderer(object):
             tall.blit(ink, (0, 0))
             self.shape = ready(tall)
             self.veil = None
-        if self.veil is None or self.veil[0] != now:
+        # every other frame will do while the light is changing
+        if self.veil is None or not self.enabled or (
+                self.veil[0] != now and self.clock - self.veil[2] > 25):
             small = pygame.Surface((b.width * 2, b.height * 2),
                                    pygame.SRCALPHA)
             for i, v in enumerate(now):
@@ -920,7 +922,7 @@ class Renderer(object):
                 edge, (b.width * t, b.height * self.ch)),
                 (m - area.x, m - area.y + self.wh // 3),
                 special_flags=pygame.BLEND_RGBA_MULT)
-            self.veil = [now, veil]
+            self.veil = [now, veil, self.clock]
         m, area = self.margin, self.still[1]
         self.surface.blit(self.veil[1], (self.ox - m + area.x,
                                          self.oy - m + area.y - self.wh))

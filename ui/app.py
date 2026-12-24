@@ -984,7 +984,7 @@ class Game(Workshop):
     def on_chapters_key(self, ev):
         if ev.key in DIR_KEYS:
             self.chapter_i = self._grid_move(ev, self.chapter_i,
-                                             len(self.chapters), 6)
+                                             len(self.chapters) + 1, 6)
         elif ev.key in CONFIRM:
             self.pick_chapter(self.chapter_i)
         elif ev.key == pygame.K_ESCAPE:
@@ -1485,7 +1485,10 @@ class Game(Workshop):
             self.hot.append((r, lambda i=i: self.pick_chapter(i)))
         i = len(self.chapters)             # room for one more: one's own
         r = self._chapter_spot(i)
-        dy = -5 if r.collidepoint(self.mouse) else 0
+        sel = i == self.chapter_i
+        dy = -5 if sel or r.collidepoint(self.mouse) else 0
+        if sel:
+            self.paper(r.inflate(12, 12), theme.GOLD, 20, dy)
         self.paper(r, (255, 250, 238), 16, dy)
         img = S.icon('pencil', 64)
         self.screen.blit(img, img.get_rect(center=(r.centerx,
