@@ -1,95 +1,131 @@
 # -*- coding: utf-8 -*-
-"""Headless UI smoke test: every scene must render and basic play must work."""
-import os, sys
-os.environ['SDL_VIDEODRIVER'] = 'dummy'
-os.environ['SDL_AUDIODRIVER'] = 'dummy'
-sys.path.insert(0, '/home/claude')
+"""
+Headless UI smoke test.  Run: python -m fangcun.tools.smoke_ui [--jobs N]
+
+Every scene in both languages must render without text leaving its page, and
+every shipped level must be winnable for three stars through the same
+controls a player has, with the recorded solution as the player.
+
+Chapters are independent of each other, so they run in parallel.
+"""
+
+import argparse
+import os
+import sys
+import tempfile
+import traceback
+from concurrent.futures import ProcessPoolExecutor
+
+os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
+os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
+os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))))
+
 import pygame
-pygame.init()
-from fangcun.ui.app import Game, W, H, DIR_KEYS
-from fangcun.ui import fonts
 
-# isolate the save file
-import fangcun.ui.app as appmod
-appmod.save_path = lambda: '/tmp/fangcun_smoke_save.json'
-if os.path.exists('/tmp/fangcun_smoke_save.json'):
-    os.remove('/tmp/fangcun_smoke_save.json')
+import fangcun.ui.app as app
+from fangcun.ui.i18n import CHAPTERS, S
 
-screen = pygame.display.set_mode((W, H))
-g = Game(screen)
-print('levels loaded:', len(g.levels), '| font:', fonts.resolved(), '| cjk:', fonts.has_cjk())
+SCENES = ('menu', 'chapters', 'codex', 'settings')
 
-fails = []
-def key(k):
-    g.on_key(pygame.event.Event(pygame.KEYDOWN, key=k, mod=0))
 
-for scene in ('menu', 'chapters', 'levels', 'settings'):
-    g.scene = scene
-    try:
-        g.draw(); g.update(16)
-    except Exception as e:
-        import traceback; fails.append('%s: %s' % (scene, traceback.format_exc()))
-print('scene render:', 'OK' if not fails else 'FAIL')
+class Probe(object):
+    """The real app, with every drawn text checked against the screen."""
 
-# play a real level end-to-end using the solver's own solution
-from fangcun.solver.search import solve_board
-for tag in ((1,1),(3,2),(6,3),(7,1),(10,1)):
-    b = [x for x in g.levels if (x.chapter,x.index)==tag][0]
-    g.chapter_i = g.chapters.index(b.chapter)
-    g.level_i = b.index-1
-    g.start_level(b)
-    sol,_ = solve_board(b, timeout=30)
-    if sol is None:
-        fails.append('%s no solution' % (tag,)); continue
-    for a in sol:
-        g.rend.anim_len = 0; g.rend.motions = []
-        if a[0]=='echo':
-            from fangcun.core.rules import step_game
-            g.history.append(g.state); g.state = step_game(b, g.state, a); g.moves += len(a[1]); g._after_move()
-        else:
-            g.apply(a)
-    try:
-        g.draw()
-    except Exception:
-        import traceback; fails.append('draw %s: %s' % (tag, traceback.format_exc()))
-    ok = g.won
-    stars = g.stars_for(g.moves)
-    print('  %s par=%-3d moves=%-3d won=%-5s stars=%d' % (tag, b.par, g.moves, ok, stars))
-    if not ok: fails.append('%s did not register win' % (tag,))
-    if stars != 3: fails.append('%s optimal play gave %d stars' % (tag, stars))
+    def __init__(self):
+        pygame.display.init()
+        pygame.font.init()
+        # never touch the real save file
+        path = os.path.join(tempfile.mkdtemp(), 'save.json')
+        app.save_path = lambda: path
+        self.g = app.Game(pygame.display.set_mode((app.W, app.H)))
+        self.fails = []
+        plain = self.g.text
 
-# undo / restart / cheat overlay
-b = g.levels[0]; g.start_level(b)
-def key_settled(k):
-    # input is intentionally ignored while a move animation plays (80ms),
-    # so let it finish the way the real loop would
-    for _ in range(12):
-        g.update(16)
-    key(k)
-key_settled(pygame.K_RIGHT); key_settled(pygame.K_RIGHT)
-m1 = g.moves
-key_settled(pygame.K_z); m2 = g.moves
-if m2 != m1-1: fails.append('undo did not roll back (%d->%d)' % (m1,m2))
-key_settled(pygame.K_r)
-if g.moves != 0: fails.append('restart did not reset')
-g.cheat_open = True
-try: g.draw()
-except Exception: import traceback; fails.append('cheat draw: '+traceback.format_exc())
-g.cheat_open = False
+        def text(text, size, color, pos, anchor='topleft', bold=False):
+            r = plain(text, size, color, pos, anchor, bold)
+            if not self.g.screen.get_rect().contains(r):
+                self.fails.append('%s [%s] text off screen: %r at %s'
+                                  % (self.g.scene, self.g.lang.code, text, r))
+            return r
+        self.g.text = text
 
-# language toggle must not break layout
-g.lang.toggle(); g.scene='play'
-try: g.draw()
-except Exception: import traceback; fails.append('en draw: '+traceback.format_exc())
+    def draw(self, what):
+        try:
+            self.g.update(16)
+            self.g.draw()
+        except Exception:
+            self.fails.append('%s [%s]: %s' % (what, self.g.lang.code,
+                                               traceback.format_exc()))
 
-# save round-trip
-g.save.clear_level('1-1', 7, 3)
-g.save.flush(); g.save.load()
-if g.save.rec('1-1').get('stars') != 3: fails.append('save round-trip failed')
 
-print()
-if fails:
-    print('FAILURES %d' % len(fails))
-    for f in fails[:6]: print(' -', f.split('\n')[0] if '\n' in f else f)
-    sys.exit(1)
-print('UI SMOKE TEST PASSED')
+def check_scenes(_):
+    p = Probe()
+    for key, pair in S.items():
+        if len(pair) != 2 or not all(pair):
+            p.fails.append('string %s is not bilingual' % key)
+    for p.g.lang.code in ('zh', 'en'):
+        for scene in SCENES:
+            p.g.scene = scene
+            for p.g.codex_page in range(len(app.CODEX) if scene == 'codex'
+                                        else 1):
+                p.draw(scene)
+            if scene == 'menu':
+                p.g.cheat_open = True
+                p.draw('cheat')
+                p.g.cheat_open = False
+    return p.fails, 0
+
+
+def check_chapter(ch):
+    p = Probe()
+    g = p.g
+    g.scene = 'levels'
+    g.chapter_i = g.chapters.index(ch)
+    for g.lang.code in ('zh', 'en'):
+        p.draw('levels %d' % ch)
+    won = 0
+    for b in g.chapter_levels(ch):
+        tag = g.key_of(b)
+        g.start_level(b)
+        g.rend.settle()
+        for g.lang.code in ('en', 'zh'):
+            p.draw(tag)
+        g._play_line(list(b.solution), demo=False)
+        while g.autoplay:
+            g._auto_step()
+        g.autoplay = None
+        ok = g.won and g.moves == b.par and g.stars_for(g.moves) == 3
+        won += ok
+        if not ok:
+            p.fails.append('%s: won=%s moves=%d par=%d'
+                           % (tag, g.won, g.moves, b.par))
+        for _ in range(20):
+            g.update(100)
+        for g.lang.code in ('en', 'zh'):
+            p.draw('win ' + tag)
+    return p.fails, won
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
+    args = ap.parse_args()
+    with ProcessPoolExecutor(args.jobs) as pool:
+        first = pool.submit(check_scenes, 0)
+        results = list(pool.map(check_chapter, sorted(CHAPTERS)))
+        results.append(first.result())
+    fails = [f for r in results for f in r[0]]
+    print('levels finished for three stars: %d' % sum(r[1] for r in results))
+    if fails:
+        print('\nFAILURES %d' % len(fails))
+        for f in fails[:12]:
+            print(' - ' + f)
+        return 1
+    print('UI SMOKE TEST PASSED')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

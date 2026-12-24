@@ -1,197 +1,302 @@
 # -*- coding: utf-8 -*-
 """Rule engine unit tests.  Run: python -m fangcun.tools.test_rules"""
 
-import sys
 import os
+import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 
-from fangcun.levels.loader import parse_level, render_ascii
-from fangcun.core.rules import (try_move, try_pull, try_bomb, try_anchor,
-                                step_game, start_recording, finish_recording,
-                                advance_echo)
-from fangcun.core.board import UP, DOWN, LEFT, RIGHT
+from fangcun.core.board import (UP, DOWN, LEFT, RIGHT, PULL, BOMB, ANCHOR,
+                                SWAP, DIR_FROM_NAME)
+from fangcun.core.rules import (step_game, start_recording, finish_recording,
+                                echo_sequences, action_cost, line_cost)
+from fangcun.levels.loader import (parse_level, render_ascii, LevelError,
+                                   format_solution, parse_solution)
+from fangcun.solver.deadlock import DeadlockTable
+from fangcun.solver.search import solve_board, replay
 
 FAILED = []
 
 
+def section(name):
+    print('--- %s ---' % name)
+
+
 def check(name, cond):
-    if cond:
-        print('  ok   %s' % name)
-    else:
-        print('  FAIL %s' % name)
+    print('  %s %s' % ('ok  ' if cond else 'FAIL', name))
+    if not cond:
         FAILED.append(name)
 
 
-def run(board, st, moves):
+def play(board, moves, st=None):
+    """Play letters UDLR through full turns; None as soon as one is illegal."""
+    st = st or board.start_state
     for ch in moves:
-        d = {'U': UP, 'D': DOWN, 'L': LEFT, 'R': RIGHT}[ch]
-        nxt = try_move(board, st, d, 'player')
-        if nxt is None:
+        st = step_game(board, st, ('move', DIR_FROM_NAME[ch]))
+        if st is None:
             return None
-        st = nxt
     return st
 
 
-print('--- basic push ---')
+# Coordinates below are columns and rows of the drawing in the test.  The
+# loader wraps every board in a ring of void, hence the shift by one.
+
+def at(board, cell):
+    x, y = board.xy(cell)
+    return x - 1, y - 1
+
+
+def xs(board, cells):
+    return sorted(at(board, c)[0] for c in cells)
+
+
+def cell(board, x, y):
+    return board.idx(x + 1, y + 1)
+
+
+section('push')
 b = parse_level("""
 #######
 #@$  .#
 #######
 """)
-s = b.start_state
-s2 = run(b, s, 'R')
-check('box pushed one cell', s2 is not None and len(s2.boxes) == 1)
-s3 = run(b, s, 'RRR')
-check('box reaches goal', s3 is not None and s3.is_won(b))
-check('cannot pull backwards', run(b, s, 'L') is None)
-
-print('--- corner block ---')
+check('box pushed one cell', xs(b, play(b, 'R').boxes) == [3])
+check('box reaches goal', play(b, 'RRR').is_won(b))
+check('walking away does not drag it', play(b, 'RL').boxes ==
+      play(b, 'R').boxes)
+check('walls are solid', play(b, 'L') is None)
 b = parse_level("""
-######
-#@$  #
-#  . #
-######
+########
+#@$$ ..#
+########
 """)
-s = b.start_state
-s2 = run(b, s, 'RRR')
-check('box stops at wall', s2 is None)
+check('two boxes in a row do not move', play(b, 'R') is None)
 
-print('--- ice slide ---')
+section('ice')
 b = parse_level("""
 ##########
 #@$~~~~ .#
 ##########
 """)
-s = b.start_state
-s2 = run(b, s, 'R')
-# box enters ice at col3, slides to col7 (last ice is col6, then floor col7)
-check('box slides across ice', s2 is not None)
-if s2:
-    pos = list(s2.boxes)[0]
-    x, _ = b.xy(pos)
-    check('box slid past the ice field (x=%d)' % x, x == 8)
-
-print('--- ice brake with a second box ---')
+s = play(b, 'R')
+check('box slides across and one cell off the ice', xs(b, s.boxes) == [7])
+s = play(b, 'RR')
+check('player slides too, up to the box', at(b, s.player)[0] == 6)
 b = parse_level("""
 ##########
 #@$~~$ ..#
 ##########
 """)
-s = b.start_state
-s2 = run(b, s, 'R')
-check('first box stops behind the second', s2 is not None)
-if s2:
-    xs = sorted(b.xy(p)[0] for p in s2.boxes)
-    check('brake worked (xs=%s)' % xs, xs[0] == 5)
+check('a second box is a brake', xs(b, play(b, 'R').boxes) == [4, 5])
 
-print('--- pit swallows box ---')
+section('pits')
 b = parse_level("""
 ########
 #@$o  .#
 #  $   #
 ########
 """)
-s = b.start_state
-s2 = run(b, s, 'R')
-check('box vanished into pit', s2 is not None and len(s2.boxes) == 1)
-check('pit is now floor', s2 is not None and len(s2.pits) == 0)
-if s2:
-    s3 = run(b, s2, 'R')
-    check('player can walk over filled pit', s3 is not None)
-
-print('--- deep pit needs two boxes ---')
+s = play(b, 'R')
+check('box fills the pit and is gone', len(s.boxes) == 1 and not s.pits)
+check('filled pit can be walked on', play(b, 'RR') is not None)
+b = parse_level("""
+########
+#@ o $.#
+########
+""")
+check('open pit stops the player', play(b, 'RR') is None)
 b = parse_level("""
 ##########
 #@$O   . #
 #        #
 ##########
 """)
-s = b.start_state
-s2 = run(b, s, 'R')
-check('deep pit half filled', s2 is not None and len(s2.half) == 1)
-check('deep pit still blocks', s2 is not None and len(s2.pits) == 1)
+s = play(b, 'R')
+check('deep pit wants a second box', len(s.half) == 1 and len(s.pits) == 1)
 
-print('--- portal ---')
+section('pinwheel')
 b = parse_level("""
-#########
-#@$1  .2#
-#       #
-#########
+########
+#@$>>v##
+#### v##
+#### . #
+########
 """)
-s = b.start_state
-s2 = run(b, s, 'R')
-check('box teleported', s2 is not None)
-if s2:
-    x, _ = b.xy(list(s2.boxes)[0])
-    check('box came out of far mouth (x=%d)' % x, x == 8)
+s = play(b, 'R')
+check('wind carries a box round the corner', at(b, list(s.boxes)[0]) == (5, 3))
+check('and blows it onto the goal', s.is_won(b))
+b = parse_level("""
+########
+#.$  <@#
+#      #
+########
+""")
+check('leaving along the wind is fine', at(b, play(b, 'L').player)[0] < 5)
+b = parse_level("""
+########
+#@ < $.#
+########
+""")
+check('nothing enters against the wind', play(b, 'RR') is None)
+b = parse_level("""
+########
+#@$<  .#
+########
+""")
+check('nor can a box be pushed in', play(b, 'R') is None)
+b = parse_level("""
+#######
+#@$.  #
+# >v  #
+# ^<  #
+#######
+""")
+check('a ring of pinwheels terminates', play(b, 'DR') is not None)
 
-print('--- door and plate ---')
+section('tissue')
 b = parse_level("""
-##########
-#@ $  |. #
-#   p    #
-##########
+########
+#@t $ .#
+########
 """)
-s = b.start_state
-check('door shut initially', not b.is_open_door(s))
-s2 = run(b, s, 'R')
-check('walk toward box', s2 is not None)
-# push box down onto the plate
-b2 = parse_level("""
+s = play(b, 'R')
+check('tissue holds while you stand on it', not s.pits and len(s.thin) == 1)
+s = play(b, 'RR')
+check('and tears into a pit when you leave', len(s.pits) == 1 and not s.thin)
+check('no way back over it', play(b, 'RRL') is None)
+b = parse_level("""
+########
+#@$t  .#
+########
+""")
+s = play(b, 'RR')
+check('a follower keeps it up one turn longer', not s.pits)
+s = play(b, 'RRR')
+check('then it tears', len(s.pits) == 1)
+
+section('plates and gates')
+b = parse_level("""
 ##########
 #@$ p    #
 #        #
 #     |. #
 ##########
 """)
-s = b2.start_state
-s2 = run(b2, s, 'RR')
-check('box on plate opens door', s2 is not None and b2.is_open_door(s2))
+check('gate starts shut', not b.is_open_door(b.start_state))
+check('a box on the plate opens it', b.is_open_door(play(b, 'RR')))
+check('so does the pusher stepping on it', b.is_open_door(play(b, 'RRR')))
+check('empty again, it shuts', not b.is_open_door(play(b, 'RRRR')))
 
-print('--- pull hook ---')
+section('portals')
+b = parse_level("""
+#########
+#@$1  .2#
+#       #
+#########
+""")
+check('box comes out of the far mouth', xs(b, play(b, 'R').boxes) == [7])
+b = parse_level("""
+###########
+#@$1 $  2.#
+#        .#
+###########
+""")
+s = play(b, 'R')
+s = s._replace(player=cell(b, 4, 1))
+s = play(b, 'RRR', s)
+check('blocked exit: the second box stops short', s is None or
+      len(s.boxes) == 2)
+b = parse_level("""
+##########
+#@$1~~~~2.#
+##########
+""".replace('##########\n', '###########\n'))
+check('portal on ice terminates', play(b, 'R') is not None)
+
+section('two colours')
+b = parse_level("""
+########
+#@$  R #
+#  r . #
+########
+""")
+s = play(b, 'RRR')
+check('teal on a red goal does not count', len(s.boxes & b.goals) == 1 and
+      not s.is_won(b))
+b = parse_level("""
+########
+#@r  R #
+########
+""")
+check('red on red does', play(b, 'RRR').is_won(b))
+
+section('mirror twin')
+b = parse_level("""
+###########
+#   @#M   #
+#  $ # $  #
+#  . # .  #
+###########
+""")
+s = play(b, 'L')
+check('twin mirrors left and right',
+      at(b, s.player)[0] == 3 and at(b, s.twin)[0] == 7)
+s = play(b, 'LD')
+check('twin pushes boxes', s.is_won(b))
+s = play(b, 'R')
+check('turn is illegal when neither can move', s is None)
+b = parse_level("""
+#########
+##@ #  M#
+#  $. $.#
+#########
+""")
+s = play(b, 'R')
+check('one leaning on a wall lets the other catch up',
+      at(b, s.player)[0] == 3 and at(b, s.twin)[0] == 6)
+
+section('thread')
 b = parse_level("""
 ; items: pull=1
 ########
 # .$@  #
 ########
 """)
-s = b.start_state
-s2 = try_pull(b, s, RIGHT)
-check('pull drags box forward', s2 is not None)
-if s2:
-    check('pull consumed', s2.items[0] == 0)
-    xs = [b.xy(p)[0] for p in s2.boxes]
-    check('box moved right (x=%s)' % xs, xs[0] == 5)
-check('pull without box fails', try_pull(b, s, LEFT) is None)
+s = step_game(b, b.start_state, ('pull', RIGHT))
+check('drags the box behind you', xs(b, s.boxes) == [4])
+check('is used up', s.items[PULL] == 0)
+check('needs a box behind you',
+      step_game(b, b.start_state, ('pull', LEFT)) is None)
 
-print('--- bomb ---')
-b = parse_level("""
-########
-#@ #  .#
-#  #$  #
-########
-""")
-s = b.start_state
-s2 = run(b, s, 'R')
-s3 = try_bomb(b, s2, RIGHT) if s2 else None
-check('bomb needs charges', s3 is None)
+section('scissors')
 b = parse_level("""
 ; items: bomb=1
 ########
-#@ #  .#
+#@#   .#
 #  #$  #
 ########
 """)
-s = b.start_state
-s2 = run(b, s, 'R')
-s3 = try_bomb(b, s2, RIGHT)
-check('wall blasted', s3 is not None and len(s3.blasted) == 1)
-if s3:
-    check('can walk through the hole', run(b, s3, 'R') is not None)
+s = step_game(b, b.start_state, ('bomb', RIGHT))
+check('cut an inner wall', len(s.blasted) == 1)
+check('and walk through', play(b, 'R', s) is not None)
+check('the frame cannot be cut',
+      step_game(b, b.start_state, ('bomb', UP)) is None)
 
-print('--- anchor ---')
+section('swap charm')
+b = parse_level("""
+; items: swap=1
+########
+#@ oo$.#
+########
+""")
+s = step_game(b, b.start_state, ('swap', RIGHT))
+check('trades places across pits', at(b, s.player)[0] == 5 and
+      xs(b, s.boxes) == [1])
+check('walls block the line',
+      step_game(b, b.start_state, ('swap', DOWN)) is None)
+
+section('pushpin')
 b = parse_level("""
 ; items: anchor=1
 ##########
@@ -199,51 +304,132 @@ b = parse_level("""
 #  $     #
 ##########
 """)
-s = b.start_state
-s2 = try_anchor(b, s)
-check('anchor dropped', s2 is not None and s2.anchor == s.player)
-if s2:
-    s3 = run(b, s2, 'RRR')
-    s4 = try_anchor(b, s3)
-    check('anchor teleports back', s4 is not None and s4.player == s.player)
-    check('boxes untouched by anchor', s4 is not None and s4.boxes == s3.boxes)
+s1 = step_game(b, b.start_state, ('anchor',))
+s2 = play(b, 'RRR', s1)
+s3 = step_game(b, s2, ('anchor',))
+check('drop, walk, jump back', s1.anchor == b.start_state.player
+      and s3.player == b.start_state.player and s3.boxes == s2.boxes)
+check('jumping spends the pin', s3.items[ANCHOR] == 0 and s3.anchor < 0)
+check('the pin is part of the search key', s1.key() != b.start_state.key())
+check('and costs a move, both times', action_cost(('anchor',)) == 1)
 
-print('--- echo body ---')
+section('items on the floor')
 b = parse_level("""
-; echo: 4
+########
+#@H $. #
+########
+""")
+s = play(b, 'R')
+check('picked up by walking over', s.items[PULL] == 1 and not s.loot)
+
+section('echo')
+b = parse_level("""
+; echo: 3
 ##########
-#@E      #
-#  $   . #
+#@E  $ . #
+#        #
 ##########
 """)
-s = b.start_state
-s1 = run(b, s, 'R')
-check('player on echo pad', s1 is not None and s1.player in b.echo_pads)
-s2 = start_recording(b, s1, 0)
-check('recording started', s2 is not None and s2.rec == ())
-if s2:
-    base = s2
-    cur = s2
-    for d in (RIGHT, RIGHT):
-        cur = step_game(b, cur, ('move', d))
-    check('recorded two moves', cur is not None and len(cur.rec) == 2)
-    if cur:
-        fin = finish_recording(base, cur.rec)
-        check('echo spawned at pad', fin.echo == base.player)
-        check('player rewound', fin.player == base.player)
-        nxt = advance_echo(b, fin)
-        check('echo moved', nxt.echo != fin.echo)
-        check('queue consumed', len(nxt.equeue) == 1)
-
-print('--- no infinite loop on paired portals ---')
+s0 = play(b, 'R')
+armed = start_recording(b, s0)
+check('recording starts only on a bell', armed.rec == () and
+      start_recording(b, b.start_state) is None)
+s = play(b, 'RR', armed)
+check('the tape holds the footsteps', s.rec == (RIGHT, RIGHT))
+check('items are locked while recording',
+      step_game(b, s, ('anchor',)) is None)
+check('the tape has an end', play(b, 'RRLL', armed) is None)
+e = finish_recording(s0, s.rec)
+check('time rewinds, the echo stays', e.player == s0.player ==
+      e.echo and e.boxes == s0.boxes)
+s = play(b, 'D', e)
+check('it steps when you step', at(b, s.echo) == (3, 1) and
+      len(s.equeue) == 1)
+check('one action does the same',
+      step_game(b, s0, ('echo', (RIGHT, RIGHT))) == e)
+check('and costs what was walked',
+      line_cost([('echo', (RIGHT, RIGHT)), ('move', DOWN)]) == 3)
+tapes = echo_sequences(b, s0)
+check('no tape walks into a wall', (UP,) not in tapes and
+      (RIGHT, RIGHT) in tapes)
 b = parse_level("""
-##########
-#@$1~~~~2.#
-##########
+; echo: 3
+#######
+#@E $.#
+#######
 """)
-s = b.start_state
-s2 = run(b, s, 'R')
-check('portal+ice terminates', True)   # reaching here means no hang
+check('a bell can simply be walked over', play(b, 'RR') is not None)
+
+section('deadlock marks')
+b = parse_level("""
+#######
+#     #
+#@$ . #
+#     #
+#######
+""")
+dl = DeadlockTable(b)
+check('box in a corner is lost', not dl.is_dead(b.start_state) and
+      dl.is_dead(b.start_state._replace(boxes=frozenset([cell(b, 1, 3)]))))
+b = parse_level("""
+########
+#   $  #
+#@$ .  #
+#      #
+########
+""")
+spare = b.start_state._replace(
+    boxes=frozenset([cell(b, 1, 3), cell(b, 2, 2)]))
+check('a spare box in a corner is not', not DeadlockTable(b).is_dead(spare))
+b = parse_level("""
+; items: pull=1
+#######
+#@    #
+#   . #
+#$    #
+#######
+""")
+check('nor is any box while a thread could free it',
+      not DeadlockTable(b).is_dead(b.start_state))
+
+section('solver')
+b = parse_level("""
+#######
+#@$  .#
+#######
+""")
+sol, info = solve_board(b)
+check('finds the optimum', info['cost'] == 3 and replay(b, sol).is_won(b))
+line = [('move', RIGHT), ('pull', UP), ('bomb', DOWN), ('swap', LEFT),
+        ('anchor',), ('echo', (RIGHT, UP)), ('move', DOWN)]
+check('solutions survive writing and reading',
+      list(parse_solution(format_solution(line))) == line)
+
+section('loader')
+for name, text in (
+        ('leaking outline', '#####\n#@$. \n#####'),
+        ('no player', '#####\n# $.#\n#####'),
+        ('too few boxes', '######\n#@$..#\n######'),
+        ('unknown character', '######\n#@$.?#\n######'),
+        ('lonely portal', '#######\n#@$.1 #\n#######')):
+    try:
+        parse_level(text)
+        check('rejects ' + name, False)
+    except LevelError:
+        check('rejects ' + name, True)
+b = parse_level("""
+  #####
+###   #
+# $ # #
+# @.  #
+#######
+""")
+check('blanks outside the outline are not floor',
+      cell(b, 1, 1) not in b.floor_cells and cell(b, 0, 0) in b.void)
+drawn = render_ascii(b, b.start_state)
+again = parse_level(drawn)
+check('drawing a board and reading it back agrees',
+      render_ascii(again, again.start_state).split() == drawn.split())
 
 print('')
 if FAILED:

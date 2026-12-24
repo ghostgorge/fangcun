@@ -9,20 +9,19 @@ of them fell to three mindless strategies.  Difficulty had been judged by
 eye, and the eye is a bad judge: a level can look intricate while still
 yielding to "always push the box that reduces total distance the most".
 
-So the check moves BEFORE the level enters the library, and it is
-mechanical.  If a bot beats a late-chapter level, that level is deleted --
-no human override.  These bots do not search; they are exactly as smart as
-a bored player pattern-matching their way through, which is the failure
-mode we are defending against.
+So the check is mechanical.  These bots do not search; they are exactly as
+smart as a bored player pattern-matching their way through, which is the
+failure mode we are defending against.  They never use items and never
+record an echo -- a level that needs either is out of their reach by
+construction, which is correct: working out where to spend the one pair of
+scissors is precisely the thinking they lack.
 """
 
 import random
 
-from ..core.board import UP, DOWN, LEFT, RIGHT
-from ..core.rules import try_move
+from ..core.board import DIRS
+from ..core.rules import step_game
 from .deadlock import DeadlockTable
-
-DIRS = (UP, DOWN, LEFT, RIGHT)
 
 # A real careless player still doesn't shove a box into a corner on purpose,
 # and they retry after wrecking a position.  Bots that lack both look far
@@ -31,6 +30,7 @@ DIRS = (UP, DOWN, LEFT, RIGHT)
 # a few restarts per run.
 EPSILON = 0.12
 RESTARTS = 3
+PATIENCE = 70          # turns spent on one box layout before giving up
 
 
 def _manhattan(board, a, b):
@@ -39,207 +39,113 @@ def _manhattan(board, a, b):
     return abs(ax - bx) + abs(ay - by)
 
 
-def _targets(board, st):
-    out = [g for g in board.goals if g not in st.boxes]
-    out.extend(p for p in st.pits)
-    return out
+def _home(board, st, box):
+    """Is this box on a goal of its own colour?"""
+    return box in board.goals and \
+        (box in board.red_goals) == (box in st.red)
 
 
-def _box_score(board, st):
-    """Total distance from unplaced boxes to their nearest target."""
-    tg = _targets(board, st)
-    if not tg:
-        return 0
+def _targets(board, st, red):
+    """Goals of one colour still waiting for a box, plus every open pit."""
+    return [g for g in board.goals
+            if (g in board.red_goals) == red
+            and not (g in st.boxes and _home(board, st, g))] + list(st.pits)
+
+
+def _loose(board, st):
+    return [b for b in st.boxes if not _home(board, st, b)]
+
+
+# Each strategy ranks a successor state; the smallest rank is played.
+
+def greedy(board, before, after):
+    """Whatever brings all boxes closest to their nearest target."""
     total = 0
-    for box in st.boxes:
-        if box in board.goals:
-            continue
-        total += min(_manhattan(board, box, t) for t in tg)
-    return total
+    for red in (False, True):
+        boxes = [b for b in _loose(board, after) if (b in after.red) == red]
+        tg = _targets(board, after, red)
+        if tg:
+            total += sum(min(_manhattan(board, b, t) for t in tg)
+                         for b in boxes)
+    return (after.boxes == before.boxes, total)
 
 
-# --------------------------------------------------------------- bot 1
+def nearest(board, before, after):
+    """Fixate on the box closest to the player, shove it to its target."""
+    loose = _loose(board, before)
+    if not loose:
+        return (0, 0)
+    focus = min(loose, key=lambda b: (_manhattan(board, before.player, b), b))
+    tg = _targets(board, before, focus in before.red)
+    if not tg:
+        return (0, 0)
+    goal = min(tg, key=lambda g: (_manhattan(board, focus, g), g))
+    now = focus
+    if focus not in after.boxes:
+        new = after.boxes - before.boxes
+        now = min(new) if new else None
+    dist = -1 if now is None else _manhattan(board, now, goal)
+    return (dist, _manhattan(board, after.player, focus))
 
-def bot_greedy(board, limit, rng, dl=None):
-    """Always take the move that reduces total box-to-goal distance most."""
+
+def scan(board, before, after):
+    """Sweep everything toward the middle of the goal area."""
+    n = float(len(board.goals))
+    cx = sum(board.xy(g)[0] for g in board.goals) / n
+    cy = sum(board.xy(g)[1] for g in board.goals) / n
+    total = 0.0
+    for box in _loose(board, after):
+        x, y = board.xy(box)
+        total += abs(x - cx) + abs(y - cy)
+    return (after.boxes == before.boxes, total)
+
+
+BOTS = (('greedy', greedy), ('nearest', nearest), ('scan', scan))
+
+
+def play(board, rank, limit, rng, dl):
+    """One attempt.  True if the level falls."""
     st = board.start_state
-    rep = {}
+    seen = {}
     for _ in range(limit):
         if st.is_won(board):
             return True
-        # Loop control keyed on the BOX layout only.  Keying on the full
+        # Loop control is keyed on the BOX layout only.  Keying on the full
         # state would kill the bot instantly, because wandering around
         # looking for a pushing position necessarily revisits cells -- which
         # is exactly what a careless human does.
-        seat = rep.get(st.boxes, 0) + 1
-        rep[st.boxes] = seat
-        if seat > 70:
+        seen[st.boxes] = seen.get(st.boxes, 0) + 1
+        if seen[st.boxes] > PATIENCE:
             return False
-
         cand = []
         options = list(DIRS)
         rng.shuffle(options)
         for d in options:
-            nxt = try_move(board, st, d, 'player')
+            nxt = step_game(board, st, ('move', d))
             if nxt is None:
                 continue
-            if dl is not None and nxt.boxes != st.boxes and dl.is_dead(nxt):
+            if nxt.boxes != st.boxes and dl.is_dead(nxt):
                 continue
-            val = _box_score(board, nxt)
-            pushed = nxt.boxes != st.boxes
-            cand.append(((0 if pushed else 1, val), nxt))
+            cand.append(nxt)
         if not cand:
             return False
         if rng.random() < EPSILON:
-            st = rng.choice(cand)[1]
+            st = rng.choice(cand)
         else:
-            st = min(cand, key=lambda t: t[0])[1]
+            st = min(cand, key=lambda n: rank(board, st, n))
     return st.is_won(board)
-
-
-# --------------------------------------------------------------- bot 2
-
-def bot_nearest(board, limit, rng, dl=None):
-    """Fixate on the box closest to the player, shove it toward its goal."""
-    st = board.start_state
-    rep = {}
-    for _ in range(limit):
-        if st.is_won(board):
-            return True
-        # Loop control keyed on the BOX layout only.  Keying on the full
-        # state would kill the bot instantly, because wandering around
-        # looking for a pushing position necessarily revisits cells -- which
-        # is exactly what a careless human does.
-        seat = rep.get(st.boxes, 0) + 1
-        rep[st.boxes] = seat
-        if seat > 70:
-            return False
-
-        loose = [b for b in st.boxes if b not in board.goals]
-        if not loose:
-            return st.is_won(board)
-        focus = min(loose, key=lambda b: _manhattan(board, st.player, b))
-        tg = _targets(board, st)
-        if not tg:
-            return False
-        goal = min(tg, key=lambda g: _manhattan(board, focus, g))
-
-        cand = []
-        options = list(DIRS)
-        rng.shuffle(options)
-        for d in options:
-            nxt = try_move(board, st, d, 'player')
-            if nxt is None:
-                continue
-            if dl is not None and nxt.boxes != st.boxes and dl.is_dead(nxt):
-                continue
-            if focus in nxt.boxes:
-                moved = focus
-                newpos = focus
-            else:
-                gone = st.boxes - nxt.boxes
-                added = nxt.boxes - st.boxes
-                if focus in gone and added:
-                    newpos = list(added)[0]
-                elif focus in gone:
-                    newpos = None
-                else:
-                    newpos = focus
-            if newpos is None:
-                dist = -1
-            else:
-                dist = _manhattan(board, newpos, goal)
-            walk = _manhattan(board, nxt.player, focus)
-            cand.append(((dist, walk), nxt))
-        if not cand:
-            return False
-        if rng.random() < EPSILON:
-            st = rng.choice(cand)[1]
-        else:
-            st = min(cand, key=lambda t: t[0])[1]
-    return st.is_won(board)
-
-
-# --------------------------------------------------------------- bot 3
-
-def bot_scan(board, limit, rng, dl=None):
-    """Sweep boxes toward the goal region in reading order."""
-    st = board.start_state
-    rep = {}
-    tg_all = list(board.goals)
-    if not tg_all:
-        return False
-    cx = sum(board.xy(g)[0] for g in tg_all) / float(len(tg_all))
-    cy = sum(board.xy(g)[1] for g in tg_all) / float(len(tg_all))
-
-    for _ in range(limit):
-        if st.is_won(board):
-            return True
-        seat = rep.get(st.boxes, 0) + 1
-        rep[st.boxes] = seat
-        if seat > 70:
-            return False
-
-        cand = []
-        options = list(DIRS)
-        rng.shuffle(options)
-        for d in options:
-            nxt = try_move(board, st, d, 'player')
-            if nxt is None:
-                continue
-            if dl is not None and nxt.boxes != st.boxes and dl.is_dead(nxt):
-                continue
-            total = 0.0
-            for box in nxt.boxes:
-                if box in board.goals:
-                    continue
-                bx, by = board.xy(box)
-                total += abs(bx - cx) + abs(by - cy)
-            pushed = nxt.boxes != st.boxes
-            cand.append(((0 if pushed else 1, total), nxt))
-        if not cand:
-            return False
-        if rng.random() < EPSILON:
-            st = rng.choice(cand)[1]
-        else:
-            st = min(cand, key=lambda t: t[0])[1]
-    return st.is_won(board)
-
-
-BOTS = (('greedy', bot_greedy), ('nearest', bot_nearest), ('scan', bot_scan))
 
 
 def audit(board, par=None, trials=6, seed=12345):
-    """Run every bot several times.  Returns (passed_ratio, detail).
-
-    ``passed_ratio`` is the fraction of (bot, trial) runs that won.  Any
-    non-zero value on a late-chapter level is a rejection.
-    """
+    """Run every bot several times.  Returns (share of runs won, detail)."""
     limit = 400 if par is None else max(220, par * 8)
     dl = DeadlockTable(board)
-    wins = 0
-    runs = 0
     detail = {}
-    for name, fn in BOTS:
-        got = 0
+    for name, rank in BOTS:
+        detail[name] = 0
         for t in range(trials):
             rng = random.Random(seed + t * 7919)
-            won = False
-            for _ in range(RESTARTS):
-                try:
-                    if fn(board, limit, rng, dl):
-                        won = True
-                        break
-                except Exception:
-                    pass
-            if won:
-                got += 1
-            runs += 1
-        detail[name] = got
-        wins += got
-    return (float(wins) / runs if runs else 0.0), detail
-
-
-def any_bot_wins(board, par=None, trials=6, seed=12345):
-    ratio, detail = audit(board, par, trials, seed)
-    return ratio > 0.0, detail
+            if any(play(board, rank, limit, rng, dl)
+                   for _ in range(RESTARTS)):
+                detail[name] += 1
+    return sum(detail.values()) / float(trials * len(BOTS)), detail

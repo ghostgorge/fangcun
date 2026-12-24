@@ -31,12 +31,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 
-from fangcun.levels.loader import parse_level, LevelError
+from fangcun.levels.loader import parse_level, LevelError, TILES
 from fangcun.solver.search import solve_board, replay
 from fangcun.solver.deadlock import DeadlockTable
 from fangcun.solver.dumbots import audit
-
-XSB_CHARS = set(' #@+$*.oO~p|E12ab-_')
 
 
 def split_blocks(text):
@@ -45,23 +43,30 @@ def split_blocks(text):
     Different tools separate levels differently: a line of dashes, a
     ``; level:`` header, a title line, or just a blank line.  Rather than
     guessing the convention, group runs of consecutive lines that look
-    like board rows and treat each run as one level.
+    like board rows and treat each run as one level.  Comment lines in
+    front of a board stay with it: they may carry items and echo length.
     """
     blocks = []
     current = []
+    notes = []
     for raw in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
         line = raw.rstrip()
         stripped = line.strip()
-        looks_board = (stripped and '#' in stripped
-                       and set(stripped) <= XSB_CHARS)
+        # rows open and close with a wall, which keeps titles such as
+        # "# 12" or "Level #3" from being taken for part of a board
+        looks_board = (len(stripped) > 2 and stripped[0] == stripped[-1]
+                       == '#' and set(stripped) <= TILES
+                       and stripped.count('#') > 1)
         if looks_board:
             current.append(line)
-        else:
-            if current:
-                blocks.append('\n'.join(current))
-                current = []
+            continue
+        if current:
+            blocks.append('\n'.join(notes + current))
+            current, notes = [], []
+        if stripped.startswith(';') and ':' in stripped:
+            notes.append(stripped)
     if current:
-        blocks.append('\n'.join(current))
+        blocks.append('\n'.join(notes + current))
     return blocks
 
 
@@ -125,8 +130,8 @@ def main():
             else:
                 stats['SOLVABLE'] += 1
                 verdict = 'SOLVABLE'
-                shown = str(len(sol))
-                ratio, _ = audit(board, par=len(sol), trials=3)
+                shown = str(info['cost'])
+                ratio, _ = audit(board, par=info['cost'], trials=3)
                 if ratio >= 0.5:
                     note = 'trivial: mindless play clears it %.0f%%' % (ratio * 100)
                 elif ratio > 0:

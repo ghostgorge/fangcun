@@ -1,0 +1,810 @@
+// FANGCUN level forge -- an OFFLINE design aid, never shipped to players.
+//
+// It mirrors core/rules.py so that a design can be tried a few hundred times
+// a second instead of once.  It only ever PROPOSES levels: whatever it emits
+// is re-solved by the Python engine (tools/verify_library.py) before it may
+// enter the library, and tools/test_forge.py replays random games through
+// both engines and compares every state.  rules.py stays the arbiter.
+//
+//   g++ -O2 -std=c++17 -o forge forge.cpp
+//   forge fuzz  <seed> <steps> < level          random game, one line a turn
+//   forge solve [max_states]   < level          optimal line and metrics
+//   forge grow  <seed> <seconds> <max_states> < recipe     (see recipes/)
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <map>
+#include <random>
+#include <sstream>
+#include <string>
+#include <vector>
+using namespace std;
+typedef uint8_t u8;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef pair<int, int> pair_t;
+
+static const u8 NONE = 255;
+enum { UP, DOWN, LEFT, RIGHT };
+enum { PULL, BOMB, ANCHOR, SWAP };
+static inline int opp(int d) { return d ^ 1; }
+static inline int mir(int d) { return d >= LEFT ? d ^ 1 : d; }
+
+struct Level {
+  int W = 0, H = 0, N = 0, D[4];
+  vector<u8> solid, voidc, frame, goal, redgoal, deep, ice, plate, door, pad;
+  vector<u8> portal, wind, loot, spec;   // NONE = absent; spec: bit number
+  int nspec = 0, echoLimit = 0, nplates = 0;
+  vector<u8> goals, plates, lootCells;
+};
+
+static const int MAXB = 9, MAXR = 5, MAXQ = 5, MAXC = 3;
+struct State {
+  u8 player, twin, echo, anchor;
+  u8 items[4];
+  u8 nb, nr, nq, nc;
+  u8 box[MAXB], red[MAXR], q[MAXQ], cut[MAXC];
+  u8 loot, pad0;
+  u32 pits, half, thin;
+  bool operator==(const State& o) const { return !memcmp(this, &o, sizeof o); }
+};
+static_assert(sizeof(State) == 48, "State must have no hidden padding");
+
+static inline u64 hashState(const State& s) {
+  u64 h = 1469598103934665603ULL, w;
+  const char* p = (const char*)&s;
+  for (size_t i = 0; i < sizeof s; i += 8) {
+    memcpy(&w, p + i, 8);
+    h = (h ^ w) * 0x9E3779B97F4A7C15ULL;
+    h ^= h >> 32;
+  }
+  return h;
+}
+
+// ------------------------------------------------------------------ rules
+
+static inline bool hasBox(const State& s, int c) {
+  for (int i = 0; i < s.nb; i++) if (s.box[i] == c) return true;
+  for (int i = 0; i < s.nr; i++) if (s.red[i] == c) return true;
+  return false;
+}
+static inline bool hasRed(const State& s, int c) {
+  for (int i = 0; i < s.nr; i++) if (s.red[i] == c) return true;
+  return false;
+}
+static void sortList(u8* a, int n) {
+  for (int i = 1; i < n; i++)
+    for (int j = i; j > 0 && a[j] < a[j - 1]; j--) swap(a[j], a[j - 1]);
+}
+// move the box at `from` to `to` (NONE = it is gone)
+static void relocate(State& s, int from, int to) {
+  u8* a = s.box; u8* n = &s.nb;
+  if (hasRed(s, from)) { a = s.red; n = &s.nr; }
+  int k = 0;
+  while (a[k] != from) k++;
+  if (to == NONE) { a[k] = a[*n - 1]; a[*n - 1] = 0; (*n)--; }
+  else a[k] = to;
+  sortList(a, *n);
+}
+static inline bool doorOpen(const Level& L, const State& s) {
+  if (!L.nplates) return true;
+  for (u8 p : L.plates)
+    if (p == s.player || p == s.twin || p == s.echo || hasBox(s, p)) return true;
+  return false;
+}
+static inline bool isWall(const Level& L, const State& s, int c) {
+  if (!L.solid[c]) return false;
+  for (int i = 0; i < s.nc; i++) if (s.cut[i] == c) return false;
+  return true;
+}
+static inline bool blocked(const Level& L, const State& s, int c) {
+  if (isWall(L, s, c)) return true;
+  return L.door[c] && !doorOpen(L, s);
+}
+enum { B_PLAYER, B_TWIN, B_ECHO, B_BOX };
+static inline u8& body(State& s, int who) {
+  return who == B_PLAYER ? s.player : who == B_TWIN ? s.twin : s.echo;
+}
+static inline bool bodyAt(const State& s, int c, int mover) {
+  return (s.player == c && mover != B_PLAYER) ||
+         (s.twin == c && mover != B_TWIN) || (s.echo == c && mover != B_ECHO);
+}
+static int portalOut(const Level& L, const State& s, int c, int mover, int skip) {
+  int d = L.portal[c];
+  if (d == NONE) return c;
+  if (blocked(L, s, d) || (d != skip && hasBox(s, d)) || bodyAt(s, d, mover)) return -1;
+  return d;
+}
+static inline bool pitAt(const Level& L, const State& s, int c) {
+  return L.spec[c] != NONE && (s.pits >> L.spec[c] & 1);
+}
+// `skip`: the moving box's own old cell.  Returns cell, -1 no move, -2 fell.
+static int glide(const Level& L, State& s, int start, int dir, int mover,
+                 bool momentum, int skip) {
+  int pos = start; bool moved = momentum;
+  int seenN = 0, seen[64];
+  for (;;) {
+    int nx = pos + L.D[dir];
+    if (blocked(L, s, nx) || (nx != skip && hasBox(s, nx))) break;
+    if (bodyAt(s, nx, mover)) break;
+    if (L.wind[nx] != NONE && L.wind[nx] == opp(dir)) break;
+    if (pitAt(L, s, nx)) {
+      if (mover != B_BOX) break;
+      u32 bit = 1u << L.spec[nx];
+      if (L.deep[nx] && !(s.half & bit)) s.half |= bit;
+      else { s.pits &= ~bit; s.half &= ~bit; }
+      return -2;
+    }
+    pos = nx; moved = true;
+    int out = portalOut(L, s, pos, mover, skip);
+    if (out < 0) break;
+    pos = out;
+    if (L.wind[pos] != NONE) dir = L.wind[pos];
+    else if (!L.ice[pos]) break;
+    int tag = pos * 4 + dir; bool again = false;
+    for (int i = 0; i < seenN; i++) again |= seen[i] == tag;
+    if (again || seenN == 64) break;
+    seen[seenN++] = tag;
+  }
+  return moved ? pos : -1;
+}
+static bool tryMove(const Level& L, State& s, int dir, int who) {
+  int origin = body(s, who);
+  if (origin == NONE) return false;
+  int ahead = origin + L.D[dir];
+  if (!hasBox(s, ahead)) {
+    int r = glide(L, s, origin, dir, who, false, -9);
+    if (r < 0) return false;
+    body(s, who) = r;
+    return true;
+  }
+  if (L.wind[ahead] != NONE && L.wind[ahead] == opp(dir)) return false;
+  int r = glide(L, s, ahead, dir, B_BOX, false, ahead);
+  if (r == -1) return false;
+  relocate(s, ahead, r == -2 ? NONE : r);
+  int land = ahead, out = portalOut(L, s, land, who, -9);
+  if (out >= 0) land = out;
+  if (L.wind[land] != NONE) land = glide(L, s, land, L.wind[land], who, true, -9);
+  else if (L.ice[land]) land = glide(L, s, land, dir, who, true, -9);
+  body(s, who) = land;
+  return true;
+}
+static bool movePair(const Level& L, State& s, int d) {
+  if (tryMove(L, s, d, B_PLAYER)) { tryMove(L, s, mir(d), B_TWIN); return true; }
+  if (!tryMove(L, s, mir(d), B_TWIN)) return false;
+  tryMove(L, s, d, B_PLAYER);
+  return true;
+}
+static bool occupied(const State& s, int c) {
+  return s.player == c || s.twin == c || s.echo == c || hasBox(s, c);
+}
+static void settle(const Level& L, const State& before, State& s) {
+  if (s.thin)
+    for (int c = 0; c < L.N; c++)
+      if (L.spec[c] != NONE && (s.thin >> L.spec[c] & 1) && occupied(before, c) &&
+          !occupied(s, c)) {
+        s.thin &= ~(1u << L.spec[c]);
+        s.pits |= 1u << L.spec[c];
+      }
+  if (s.loot && L.loot[s.player] != NONE)
+    for (size_t k = 0; k < L.lootCells.size(); k++)
+      if (L.lootCells[k] == s.player && (s.loot >> k & 1)) {
+        s.loot &= ~(1 << k);
+        s.items[L.loot[s.player]]++;
+      }
+}
+static void advanceEcho(const Level& L, State& s) {
+  if (s.echo == NONE || !s.nq) return;
+  int d = s.q[0];
+  for (int i = 1; i < s.nq; i++) s.q[i - 1] = s.q[i];
+  s.q[--s.nq] = 0;
+  tryMove(L, s, d, B_ECHO);
+}
+// actions: 0-3 move, 4-7 pull, 8-11 cut, 12-15 swap, 16 pin
+static bool act(const Level& L, State& s, int a, bool taping = false) {
+  State before = s;
+  int d = a & 3;
+  if (a < 4) {
+    if (!(s.twin != NONE ? movePair(L, s, d) : tryMove(L, s, d, B_PLAYER))) return false;
+  } else if (taping) return false;
+  else if (a < 8) {
+    if (!s.items[PULL]) return false;
+    int back = s.player + L.D[opp(d)], front = s.player + L.D[d];
+    if (!hasBox(s, back) || blocked(L, s, front) || hasBox(s, front) || pitAt(L, s, front)) return false;
+    if (bodyAt(s, front, B_PLAYER) || (L.wind[front] != NONE && L.wind[front] == opp(d))) return false;
+    relocate(s, back, s.player);
+    s.player = front; s.items[PULL]--;
+  } else if (a < 12) {
+    int t = s.player + L.D[d];
+    if (!s.items[BOMB] || !isWall(L, s, t) || L.voidc[t] || L.frame[t] || s.nc == MAXC) return false;
+    s.cut[s.nc++] = t; sortList(s.cut, s.nc); s.items[BOMB]--;
+  } else if (a < 16) {
+    if (!s.items[SWAP]) return false;
+    int p = s.player;
+    for (;;) {
+      p += L.D[d];
+      if (blocked(L, s, p) || bodyAt(s, p, B_PLAYER)) return false;
+      if (hasBox(s, p)) break;
+    }
+    relocate(s, p, s.player); s.player = p; s.items[SWAP]--;
+  } else {
+    if (s.anchor == NONE) {
+      if (!s.items[ANCHOR]) return false;
+      s.anchor = s.player;
+    } else {
+      int c = s.anchor;
+      if (c == s.player || hasBox(s, c) || pitAt(L, s, c) || blocked(L, s, c) || bodyAt(s, c, B_PLAYER)) return false;
+      s.player = c; s.anchor = NONE; s.items[ANCHOR]--;
+    }
+  }
+  advanceEcho(L, s);
+  settle(L, before, s);
+  return true;
+}
+static bool won(const Level& L, const State& s) {
+  for (u8 g : L.goals) {
+    if (!hasBox(s, g)) return false;
+    if ((bool)L.redgoal[g] != hasRed(s, g)) return false;
+  }
+  return !L.goals.empty();
+}
+static void tapes(const Level& L, const State& s, vector<vector<u8>>& out) {
+  if (s.echo != NONE || !L.echoLimit || !L.pad[s.player]) return;
+  vector<pair<State, vector<u8>>> front{{s, {}}}, grown;
+  for (int n = 0; n < L.echoLimit; n++) {
+    grown.clear();
+    for (auto& f : front)
+      for (int d = 0; d < 4; d++) {
+        State t = f.first;
+        if (!act(L, t, d, true)) continue;
+        auto v = f.second; v.push_back(d);
+        out.push_back(v); grown.push_back({t, v});
+      }
+    front.swap(grown);
+  }
+}
+
+// ---------------------------------------------------------------- parsing
+
+typedef vector<string> Grid;
+struct Meta { int items[4] = {0, 0, 0, 0}; int echo = 0; };
+
+static bool in(char c, const char* set) { return c && strchr(set, c); }
+
+static bool build(const Grid& g, const Meta& m, Level& L, State& s) {
+  size_t w = 0;
+  for (auto& r : g) w = max(w, r.size());
+  L = Level(); L.W = w + 2; L.H = g.size() + 2; L.N = L.W * L.H;
+  if (L.N > 254) return false;
+  L.D[0] = -L.W; L.D[1] = L.W; L.D[2] = -1; L.D[3] = 1;
+  string cells(L.N, ' ');
+  for (size_t y = 0; y < g.size(); y++)
+    for (size_t x = 0; x < g[y].size(); x++) cells[(y + 1) * L.W + x + 1] = g[y][x];
+  vector<u8> z(L.N, 0), e(L.N, NONE);
+  L.solid = L.voidc = L.frame = L.goal = L.redgoal = L.deep = L.ice = L.plate = L.door = L.pad = z;
+  L.portal = L.wind = L.loot = L.spec = e;
+  vector<int> st{0};
+  while (!st.empty()) {
+    int c = st.back(); st.pop_back();
+    if (L.voidc[c] || cells[c] != ' ') continue;
+    L.voidc[c] = 1;
+    int x = c % L.W, y = c / L.W;
+    if (x) st.push_back(c - 1);
+    if (x < L.W - 1) st.push_back(c + 1);
+    if (y) st.push_back(c - L.W);
+    if (y < L.H - 1) st.push_back(c + L.W);
+  }
+  memset(&s, 0, sizeof s);
+  s.player = s.twin = s.echo = s.anchor = NONE;
+  vector<int> A, B;
+  for (int c = 0; c < L.N; c++) {
+    char ch = cells[c];
+    if (L.voidc[c]) { L.solid[c] = 1; continue; }
+    if (ch == '#') {
+      L.solid[c] = 1;
+      for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+        if (L.voidc[c + dy * L.W + dx]) L.frame[c] = 1;
+      continue;
+    }
+    for (int d = 0; d < 4; d++) if (L.voidc[c + L.D[d]]) return false;
+    if (in(ch, "@+a")) { if (s.player != NONE) return false; s.player = c; }
+    if (ch == 'M') s.twin = c;
+    if (in(ch, ".+*!R&%")) { L.goal[c] = 1; L.goals.push_back(c); }
+    if (in(ch, "R&%")) L.redgoal[c] = 1;
+    if (in(ch, "$*%bPT")) { if (s.nb == MAXB) return false; s.box[s.nb++] = c; }
+    if (in(ch, "r&!")) { if (s.nr == MAXR) return false; s.red[s.nr++] = c; }
+    if (in(ch, "~ba")) L.ice[c] = 1;
+    if (in(ch, "pP")) { L.plate[c] = 1; L.plates.push_back(c); L.nplates++; }
+    if (ch == '|') L.door[c] = 1;
+    if (ch == 'E') L.pad[c] = 1;
+    if (ch == '1') A.push_back(c);
+    if (ch == '2') B.push_back(c);
+    if (in(ch, "^v<>")) L.wind[c] = ch == '^' ? UP : ch == 'v' ? DOWN : ch == '<' ? LEFT : RIGHT;
+    if (in(ch, "HSAX")) {
+      L.loot[c] = ch == 'H' ? PULL : ch == 'S' ? BOMB : ch == 'A' ? ANCHOR : SWAP;
+      s.loot |= 1 << L.lootCells.size(); L.lootCells.push_back(c);
+    }
+    if (in(ch, "oOtT")) {
+      if (L.nspec == 32) return false;
+      u32 bit = 1u << L.nspec; L.spec[c] = L.nspec++;
+      if (in(ch, "oO")) s.pits |= bit; else s.thin |= bit;
+      if (ch == 'O') L.deep[c] = 1;
+    }
+  }
+  if (s.player == NONE || A.size() != B.size()) return false;
+  for (size_t i = 0; i < A.size(); i++) { L.portal[A[i]] = B[i]; L.portal[B[i]] = A[i]; }
+  int rg = 0;
+  for (u8 g2 : L.goals) rg += L.redgoal[g2];
+  if (s.nr < rg || s.nb < (int)L.goals.size() - rg) return false;
+  for (int i = 0; i < 4; i++) s.items[i] = m.items[i];
+  L.echoLimit = min(m.echo, MAXQ);
+  return true;
+}
+
+// ----------------------------------------------------------------- solver
+
+struct Step { int a; vector<u8> tape; };
+struct Result {
+  int par = -1;          // -1 unsolvable, -2 too many states
+  int states = 0, pushes = 0, switches = 0, odd = 0, uses = 0, visited = 0;
+  vector<Step> line;
+};
+
+struct Search {
+  vector<State> st; vector<int> par, cost, act_; vector<int> table;
+  map<int, vector<u8>> tape;   // state id -> tape that created it
+  size_t mask = 0;
+  void reset() {
+    st.clear(); par.clear(); cost.clear(); act_.clear(); tape.clear();
+    if (table.empty()) table.assign(1 << 16, -1);
+    else fill(table.begin(), table.end(), -1);
+    mask = table.size() - 1;
+  }
+  int find(const State& s) {
+    size_t h = hashState(s) & mask;
+    while (table[h] >= 0) { if (st[table[h]] == s) return table[h]; h = (h + 1) & mask; }
+    return -1 - (int)h;
+  }
+  int add(const State& s, int p, int c, int a) {
+    if (st.size() * 2 > table.size()) {
+      table.assign(table.size() * 2, -1); mask = table.size() - 1;
+      for (size_t i = 0; i < st.size(); i++) {
+        size_t h = hashState(st[i]) & mask;
+        while (table[h] >= 0) h = (h + 1) & mask;
+        table[h] = i;
+      }
+    }
+    int slot = find(s);
+    int id = st.size();
+    table[-1 - slot] = id;
+    st.push_back(s); par.push_back(p); cost.push_back(c); act_.push_back(a);
+    return id;
+  }
+};
+
+// Least pushes from a cell to any goal of one colour, on the same generous
+// graph solver/deadlock.py uses: doors open, pits filled, glides free.
+// Unreached cells (INF) are places no box of that colour can come back from.
+static const int FAR = 9999;
+static void pushTable(const Level& L, bool red, vector<int>& d) {
+  d.assign(L.N, FAR);
+  vector<int> now, later;
+  for (u8 g : L.goals) if ((bool)L.redgoal[g] == red) { d[g] = 0; now.push_back(g); }
+  for (int cost = 0; !now.empty(); cost++) {
+    while (!now.empty()) {
+      int c = now.back(); now.pop_back();
+      if (d[c] < cost) continue;
+      int lands[2] = {c, L.portal[c] == NONE ? -1 : L.portal[c]};
+      for (int land : lands) if (land >= 0)
+        for (int k = 0; k < 4; k++) {
+          if (L.wind[land] != NONE && L.wind[land] == opp(k)) continue;
+          int p = land - L.D[k];
+          if (L.solid[p]) continue;
+          bool carried = L.wind[p] != NONE && L.wind[p] == k;
+          if (!carried && L.solid[p - L.D[k]]) continue;
+          int step = carried || L.ice[p] ? 0 : 1;
+          if (cost + step < d[p]) { d[p] = cost + step; (step ? later : now).push_back(p); }
+        }
+    }
+    now.swap(later);
+  }
+}
+
+static Result solve(const Level& L, const State& s0, int maxStates) {
+  static thread_local Search S;
+  S.reset();
+  Result R;
+  if (won(L, s0)) { R.par = 0; return R; }
+  // pruning reasons about pushes, so it is off while an item could move a
+  // box or a wall in some other way
+  bool byPush = !s0.items[PULL] && !s0.items[BOMB] && !s0.items[SWAP];
+  for (size_t k = 0; k < L.lootCells.size(); k++) byPush &= L.loot[L.lootCells[k]] == ANCHOR;
+  bool pair = s0.twin != NONE || L.echoLimit;
+  vector<int> tab[2]; int need[2] = {0, 0};
+  pushTable(L, false, tab[0]); pushTable(L, true, tab[1]);
+  for (u8 g : L.goals) need[L.redgoal[g]]++;
+  auto bound = [&](const State& s) {       // admissible moves left, FAR = dead
+    if (!byPush) return won(L, s) ? 0 : 1;
+    int total = 0;
+    for (int red = 0; red < 2; red++) {
+      const u8* a = red ? s.red : s.box; int n = red ? s.nr : s.nb;
+      int v[MAXB];
+      for (int i = 0; i < n; i++) v[i] = tab[red][a[i]];
+      if (n < need[red]) return FAR;
+      partial_sort(v, v + need[red], v + n);
+      for (int i = 0; i < need[red]; i++) { if (v[i] >= FAR) return FAR; total += v[i]; }
+    }
+    return pair ? (total + 1) / 2 : total;
+  };
+  int h0 = bound(s0);
+  if (h0 >= FAR) return R;
+  vector<vector<pair_t>> layer(h0 + 2);
+  layer[h0].push_back({S.add(s0, -1, 0, -1), 0});
+  int goalId = -1;
+  bool anyItem = s0.loot || s0.items[0] || s0.items[1] || s0.items[2] || s0.items[3];
+  for (size_t f = 0; f < layer.size() && goalId < 0; f++) {
+    // last in, first out: within one f that goes deep first
+    while (!layer[f].empty()) {
+      pair_t top_ = layer[f].back(); layer[f].pop_back();
+      int id = top_.first, g = top_.second;
+      if (S.cost[id] < g) continue;
+      State cur = S.st[id];
+      if (won(L, cur)) { goalId = id; break; }
+      auto relax = [&](const State& n, int c, int a, const vector<u8>* tp) {
+        int k = S.find(n);
+        if (k >= 0) {
+          if (S.cost[k] <= c) return;
+        }
+        int h = bound(n);
+        if (h >= FAR) return;
+        if (k >= 0) { S.cost[k] = c; S.par[k] = id; S.act_[k] = a; }
+        else k = S.add(n, id, c, a);
+        if (tp) S.tape[k] = *tp;
+        size_t b = max((size_t)(c + h), f);
+        if (layer.size() <= b) layer.resize(b + 1);
+        layer[b].push_back({k, c});
+      };
+      int top = anyItem ? 17 : 4;
+      for (int a = 0; a < top; a++) {
+        State n = cur;
+        if (act(L, n, a)) relax(n, g + 1, a, nullptr);
+      }
+      if (L.echoLimit && cur.echo == NONE && L.pad[cur.player]) {
+        vector<vector<u8>> ts; tapes(L, cur, ts);
+        for (auto& t : ts) {
+          State n = cur; n.echo = cur.player; n.nq = t.size();
+          for (size_t i = 0; i < t.size(); i++) n.q[i] = t[i];
+          relax(n, g + t.size(), 17, &t);
+        }
+      }
+      if ((int)S.st.size() > maxStates) { R.par = -2; R.states = S.st.size(); return R; }
+    }
+  }
+  R.states = S.st.size();
+  if (goalId < 0) return R;
+  R.par = S.cost[goalId];
+  vector<int> ids;
+  for (int i = goalId; i >= 0; i = S.par[i]) ids.push_back(i);
+  reverse(ids.begin(), ids.end());
+  vector<int>* dist = tab;
+  int last = -1; vector<u8> seen(L.N, 0);
+  for (size_t i = 1; i < ids.size(); i++) {
+    const State &a = S.st[ids[i - 1]], &b = S.st[ids[i]];
+    Step sp{S.act_[ids[i]], {}};
+    if (sp.a == 17) sp.tape = S.tape[ids[i]];
+    R.line.push_back(sp);
+    if (sp.a >= 4) R.uses++;
+    seen[b.player] = 1;
+    // which box moved?
+    for (int red = 0; red < 2; red++) {
+      const u8 *pa = red ? a.red : a.box, *pb = red ? b.red : b.box;
+      int na = red ? a.nr : a.nb, nb = red ? b.nr : b.nb;
+      int from = -1, to = -1;
+      for (int x = 0; x < na; x++) if (find(pb, pb + nb, pa[x]) == pb + nb) from = pa[x];
+      for (int x = 0; x < nb; x++) if (find(pa, pa + na, pb[x]) == pa + na) to = pb[x];
+      if (from < 0) continue;
+      R.pushes++;
+      if (from != last) R.switches++;
+      last = to;
+      if (to >= 0 && dist[red][to] > dist[red][from]) R.odd++;
+      if (to >= 0 && (L.ice[to] || L.portal[to] != NONE || L.wind[to] != NONE)) R.uses++;
+      if (to < 0) R.uses++;
+    }
+  }
+  for (int c = 0; c < L.N; c++) R.visited += seen[c];
+  return R;
+}
+
+static string lineText(const Result& R) {
+  string o; const char* N = "UDLR";
+  for (auto& s : R.line) {
+    if (s.a < 4) o += N[s.a];
+    else if (s.a < 16) { o += "?pbs"[s.a / 4]; o += N[s.a & 3]; }
+    else if (s.a == 16) o += 'a';
+    else { o += "e("; for (u8 d : s.tape) o += N[d]; o += ')'; }
+  }
+  return o;
+}
+
+// ------------------------------------------------------------------ input
+
+static void readMeta(const string& line, Meta& m) {
+  size_t c = line.find(':');
+  if (c == string::npos) return;
+  string k, v = line.substr(c + 1);
+  for (char ch : line.substr(1, c - 1)) if (ch != ' ') k += ch;
+  if (k == "echo") m.echo = atoi(v.c_str());
+  if (k == "items") {
+    const char* names[4] = {"pull=", "bomb=", "anchor=", "swap="};
+    for (int i = 0; i < 4; i++) {
+      size_t p = v.find(names[i]);
+      if (p != string::npos) m.items[i] = atoi(v.c_str() + p + strlen(names[i]));
+    }
+  }
+}
+
+// ------------------------------------------------------------------- grow
+//
+// A recipe is a level text whose silhouette and fixed pieces are given, plus
+// a list of loose pieces.  Annealing moves the loose pieces around and keeps
+// what scores well.  Pieces listed under `pairs` are placed together with
+// their mirror image, which is what keeps the boards looking cut from folded
+// paper.
+
+struct Piece { char ch; bool paired; int c, m; };
+
+struct Recipe {
+  Grid base; Meta meta; string loose, pairs; char axis = 'x';
+  int parLo = 0, parHi = 999; string need; double wOdd = 3, wSwitch = 2;
+  int free = 0;
+};
+
+static string mirrorChar(char ch, char axis) {
+  // axis x: left-right fold, y: top-bottom fold, r: half turn
+  if (axis != 'y') { if (ch == '<') return ">"; if (ch == '>') return "<"; }
+  if (axis != 'x') { if (ch == '^') return "v"; if (ch == 'v') return "^"; }
+  return string(1, ch);
+}
+
+static bool strip(const Grid& g, const string& what, const string& to, Grid& out) {
+  out = g; bool any = false;
+  for (auto& r : out) for (auto& ch : r) {
+    size_t p = what.find(ch);
+    if (p != string::npos) { ch = to[p]; any = true; }
+  }
+  return any;
+}
+
+struct Judge {
+  const Recipe& R; int cap; long evals = 0;
+  Result last;
+  int run(const Grid& g, const Meta& m, Result* keep = nullptr) {
+    Level L; State s;
+    if (!build(g, m, L, s)) return -3;
+    Result r = solve(L, s, cap);
+    if (keep) *keep = r;
+    return r.par;
+  }
+  // each letter of `need` names a mechanic that must matter
+  bool needed(const Grid& g, int par) {
+    Grid h; Meta m = R.meta;
+    for (char n : R.need) {
+      int p;
+      switch (n) {
+        case 'i': strip(g, "~ba", " $@", h); p = run(h, m); if (p > 0 && p <= par + 1) return false; break;
+        case 'w': strip(g, "^v<>", "    ", h); p = run(h, m); if (p > 0 && p >= par - 1 && p <= par + 1) return false; break;
+        case 'W': strip(g, "^v<>", "    ", h); p = run(h, m); if (p != -1) return false; break;
+        case 't': strip(g, "t", " ", h); p = run(h, m); if (p == par) return false; break;
+        case 'd': strip(g, "|", "#", h); p = run(h, m); if (p != -1) return false;
+                  strip(g, "|", " ", h); p = run(h, m); if (p == par) return false; break;
+        case 'q': strip(g, "12", "##", h); p = run(h, m); if (p != -1) return false; break;
+        case 'c': strip(g, "rR&!%", "$.***", h); p = run(h, m); if (p == par) return false; break;
+        case 'm': strip(g, "M", " ", h); p = run(h, m); if (p != -1) return false; break;
+        case 'e': m.echo = 0; p = run(g, m); if (p != -1) return false; m = R.meta; break;
+        case 'H': case 'S': case 'A': case 'X': {
+          int slot = n == 'H' ? PULL : n == 'S' ? BOMB : n == 'A' ? ANCHOR : SWAP;
+          m.items[slot] = 0; strip(g, string(1, n), " ", h); p = run(h, m);
+          if (p != -1) return false;
+          m = R.meta; break; }
+        case 'o': strip(g, "oO", "##", h); p = run(h, m); if (p != -1) return false; break;
+      }
+    }
+    return true;
+  }
+  // `floor`: below this the candidate loses anyway, so skip the extra solves
+  double score(const Grid& g, Result& r, double floor = -1e9) {
+    evals++;
+    int p = run(g, R.meta, &r);
+    if (p <= 0) return p == -2 ? -50 : -100;
+    double v = r.pushes + R.wSwitch * r.switches + R.wOdd * r.odd
+             + 2.0 * log2(1 + r.states / 100.0) + 0.25 * r.par
+             + 12.0 * r.visited / max(1, R.free);
+    if (p < R.parLo) v -= 2.0 * (R.parLo - p);
+    if (p > R.parHi) v -= 2.5 * (p - R.parHi);
+    if (v > floor && !needed(g, p)) v = 0.2 * v - 30;
+    return v;
+  }
+};
+
+static Recipe readRecipe(istream& is) {
+  Recipe R; string line;
+  while (getline(is, line)) {
+    if (!line.empty() && line[0] == ';') {
+      readMeta(line, R.meta);
+      size_t c = line.find(':');
+      string k = line.substr(1, c - 1), v = line.substr(c + 1);
+      k.erase(remove(k.begin(), k.end(), ' '), k.end());
+      string t = v; t.erase(remove(t.begin(), t.end(), ' '), t.end());
+      if (k == "loose") R.loose = t;
+      if (k == "pairs") R.pairs = t;
+      if (k == "axis") R.axis = t[0];
+      if (k == "need") R.need = t;
+      if (k == "band") sscanf(v.c_str(), "%d-%d", &R.parLo, &R.parHi);
+    } else if (line.find_first_not_of(" \r") != string::npos) R.base.push_back(line);
+  }
+  return R;
+}
+
+static void grow(u32 seed, double seconds, int cap) {
+  Recipe R = readRecipe(cin);
+  size_t w = 0;
+  for (auto& r : R.base) w = max(w, r.size());
+  for (auto& r : R.base) r.resize(w, ' ');
+  int h = R.base.size();
+  // outside blanks are not placeable: flood them
+  vector<u8> out(w * h, 0); vector<int> st;
+  for (int y = 0; y < h; y++) for (size_t x = 0; x < w; x++)
+    if (!x || !y || x == w - 1 || y == h - 1) st.push_back(y * w + x);
+  while (!st.empty()) {
+    int c = st.back(); st.pop_back();
+    if (out[c] || R.base[c / w][c % w] != ' ') continue;
+    out[c] = 1;
+    if (c % w) st.push_back(c - 1);
+    if (c % w < w - 1) st.push_back(c + 1);
+    if (c >= (int)w) st.push_back(c - w);
+    if (c < (int)(w * (h - 1))) st.push_back(c + w);
+  }
+  vector<int> open;
+  for (size_t c = 0; c < w * h; c++) if (!out[c] && R.base[c / w][c % w] == ' ') open.push_back(c);
+  R.free = 0;
+  for (size_t c = 0; c < w * h; c++) if (!out[c] && R.base[c / w][c % w] != '#') R.free++;
+  mt19937 rng(seed);
+  auto mirrorCell = [&](int c) {
+    int x = c % w, y = c / w;
+    if (R.axis == 'x') x = w - 1 - x; else if (R.axis == 'y') y = h - 1 - y;
+    else { x = w - 1 - x; y = h - 1 - y; }
+    return (int)(y * w + x);
+  };
+  Judge J{R, cap};
+  vector<Piece> P;
+  for (char ch : R.pairs) P.push_back({ch, true, -1, -1});
+  for (char ch : R.loose) P.push_back({ch, false, -1, -1});
+  auto place = [&](vector<Piece>& p, size_t i, vector<char>& used) {
+    for (int tries = 0; tries < 60; tries++) {
+      int c = open[rng() % open.size()];
+      if (used[c]) continue;
+      if (p[i].paired) {
+        int m = mirrorCell(c);
+        if (m == c || used[m] || R.base[m / w][m % w] != ' ' || out[m]) continue;
+        p[i].c = c; p[i].m = m; used[c] = used[m] = 1; return true;
+      }
+      p[i].c = c; p[i].m = -1; used[c] = 1; return true;
+    }
+    return false;
+  };
+  auto paint = [&](const vector<Piece>& p) {
+    Grid g = R.base;
+    for (auto& q : p) {
+      if (q.c < 0) continue;
+      g[q.c / w][q.c % w] = q.ch;
+      if (q.m >= 0) g[q.m / w][q.m % w] = mirrorChar(q.ch, R.axis)[0];
+    }
+    return g;
+  };
+  auto t0 = chrono::steady_clock::now();
+  auto elapsed = [&] { return chrono::duration<double>(chrono::steady_clock::now() - t0).count(); };
+  double bestV = -1e9; Grid bestG; Result bestR; vector<Piece> bestP;
+  if (P.empty()) { bestG = R.base; bestV = J.score(bestG, bestR); seconds = 0; }  // nothing to place
+  while (elapsed() < seconds) {
+    vector<Piece> cur = P; vector<char> used(w * h, 0); bool ok = true;
+    for (size_t i = 0; i < cur.size() && ok; i++) ok = place(cur, i, used);
+    if (!ok) continue;
+    Result r; double v = J.score(paint(cur), r);
+    double T = 6; int stale = 0;
+    while (elapsed() < seconds && stale < 700) {
+      vector<Piece> nxt = cur;
+      int k = 1 + (rng() % 4 == 0) + (rng() % 8 == 0);
+      vector<size_t> pick;
+      while (k--) pick.push_back(rng() % nxt.size());
+      vector<char> u(w * h, 0);
+      for (size_t i = 0; i < nxt.size(); i++)
+        if (find(pick.begin(), pick.end(), i) == pick.end()) { u[nxt[i].c] = 1; if (nxt[i].m >= 0) u[nxt[i].m] = 1; }
+      sort(pick.begin(), pick.end()); pick.erase(unique(pick.begin(), pick.end()), pick.end());
+      bool good = true;
+      for (size_t i : pick) good = good && place(nxt, i, u);
+      if (!good) { stale++; continue; }
+      Result nr; double nv = J.score(paint(nxt), nr, v - 8 * T);
+      if (nv > v) stale = 0; else stale++;
+      if (nv >= v || exp((nv - v) / T) > (rng() % 100000) / 1e5) { cur = nxt; v = nv; r = nr; }
+      if (v > bestV) { bestV = v; bestG = paint(cur); bestR = r; bestP = cur; }
+      T = max(0.4, T * 0.997);
+    }
+  }
+  // polish: a piece whose absence changes nothing is clutter, take it off
+  for (auto& q : bestP) {
+    if (!strchr("#~toO^v<>", q.ch)) continue;
+    Piece was = q; q.c = -1;
+    Result r; double v = J.score(paint(bestP), r);
+    if (r.par == bestR.par && v > 0 && v >= bestV - 4) { bestG = paint(bestP); bestR = r; bestV = v; }
+    else q = was;
+  }
+  if (bestR.par <= 0) { printf("; FAILED evals=%ld\n", J.evals); return; }
+  printf("; score: %.1f\n; par: %d\n; stats: states=%d pushes=%d switches=%d odd=%d uses=%d evals=%ld\n; solution: %s\n",
+         bestV, bestR.par, bestR.states, bestR.pushes, bestR.switches, bestR.odd, bestR.uses, J.evals, lineText(bestR).c_str());
+  if (R.meta.echo) printf("; echo: %d\n", R.meta.echo);
+  auto& it = R.meta.items;
+  if (it[0] | it[1] | it[2] | it[3])
+    printf("; items: pull=%d,bomb=%d,anchor=%d,swap=%d\n", it[0], it[1], it[2], it[3]);
+  for (auto& row : bestG) { string t = row; t.erase(t.find_last_not_of(' ') + 1); puts(t.c_str()); }
+}
+
+// ------------------------------------------------------------------- main
+
+static void dump(const Level& L, const State& s) {
+  auto list = [](const u8* a, int n) { string o; for (int i = 0; i < n; i++) o += (i ? "," : "") + to_string(a[i]); return o; };
+  vector<u8> pits, half, thin, loot;
+  for (int c = 0; c < L.N; c++) if (L.spec[c] != NONE) {
+    if (s.pits >> L.spec[c] & 1) pits.push_back(c);
+    if (s.half >> L.spec[c] & 1) half.push_back(c);
+    if (s.thin >> L.spec[c] & 1) thin.push_back(c);
+  }
+  for (size_t k = 0; k < L.lootCells.size(); k++) if (s.loot >> k & 1) loot.push_back(L.lootCells[k]);
+  auto one = [](u8 v) { return v == NONE ? -1 : (int)v; };
+  printf("%d|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%d|%s\n", s.player, list(s.box, s.nb).c_str(), list(s.red, s.nr).c_str(),
+         list(pits.data(), pits.size()).c_str(), list(half.data(), half.size()).c_str(), list(thin.data(), thin.size()).c_str(),
+         list(s.cut, s.nc).c_str(), list(s.items, 4).c_str(), list(loot.data(), loot.size()).c_str(), one(s.anchor), one(s.twin), one(s.echo),
+         list(s.q, s.nq).c_str());
+}
+
+int main(int argc, char** argv) {
+  string mode = argc > 1 ? argv[1] : "";
+  if (mode == "grow") { grow(atoi(argv[2]), atof(argv[3]), atoi(argv[4])); return 0; }
+  Grid g; Meta m; string line;
+  while (getline(cin, line)) {
+    if (!line.empty() && line[0] == ';') readMeta(line, m);
+    else if (line.find_first_not_of(" \r") != string::npos) g.push_back(line);
+  }
+  Level L; State s;
+  if (!build(g, m, L, s)) { puts("BAD LEVEL"); return 1; }
+  if (mode == "fuzz") {
+    mt19937 rng(atoi(argv[2]));
+    dump(L, s);
+    for (int i = 0; i < atoi(argv[3]); i++) {
+      if (L.echoLimit && s.echo == NONE && L.pad[s.player] && rng() % 2) {
+        vector<vector<u8>> ts; tapes(L, s, ts);
+        printf("T %zu\n", ts.size());
+        if (!ts.empty()) {
+          auto t = ts[rng() % ts.size()];
+          s.echo = s.player; s.nq = t.size();
+          for (size_t k = 0; k < t.size(); k++) s.q[k] = t[k];
+          printf("E "); for (u8 d : t) putchar("UDLR"[d]); putchar(' '); dump(L, s);
+        }
+        continue;
+      }
+      int a = rng() % 3 ? rng() % 4 : rng() % 17;
+      State n = s;
+      bool ok = act(L, n, a);
+      if (ok) s = n;
+      printf("%d %d ", a, ok); dump(L, s);
+    }
+  } else if (mode == "solve") {
+    Result r = solve(L, s, argc > 2 ? atoi(argv[2]) : 5000000);
+    printf("par=%d states=%d pushes=%d switches=%d odd=%d uses=%d\n%s\n", r.par, r.states, r.pushes, r.switches, r.odd, r.uses, lineText(r).c_str());
+  }
+}

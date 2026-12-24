@@ -1,1020 +1,1031 @@
-; FANGCUN level library -- generated, every level solver-verified
-; par values are MOVE-optimal (A*), used for the 3-star rating
+; FANGCUN level library
+; outlines and ideas by hand (tools/forge/recipes.txt), piece
+; placement by the forge, every level re-solved by verify_library.
+; par is the move-optimal length and drives the 3-star rating.
 
 ; level: 1-1
-; name: 一步
-; name_en: One Step
-; par: 5
-#########
-#@$    .#
-#########
+; name: 卷轴
+; name_en: Scroll
+; tip: c_box
+; par: 7
+; solution: RRRRRRR
+##       ##
+###########
+#@  $    .#
+###########
+##       ##
 ---
 ; level: 1-2
-; name: 角落
-; name_en: Corner
-; par: 13
-#########
-#  .  . #
-# $  $  #
-#   @   #
-#########
+; name: 心
+; name_en: Heart
+; par: 21
+; solution: RRRRRRLDDRURULLLLLDLU
+ ###   ###
+##. ### .##
+#@$       #
+##     $ ##
+ ##     ##
+  ##   ##
+   ## ##
+    ###
 ---
 ; level: 1-3
-; name: 并肩
-; name_en: Abreast
-; par: 8
-########
-#     @#
-##   #$#
-#. $ #.#
-#      #
-#      #
-########
+; name: 蝴蝶
+; name_en: Butterfly
+; par: 40
+; solution: RURURRUULLLURDRRRRRULDLDLDLLURDRULULRRRR
+####   ####
+# .## ##. #
+# $ ### $ #
+##.     .##
+ ## $   ##
+## $     ##
+#   ###   #
+#@ ## ##  #
+####   ####
 ---
 ; level: 1-4
-; name: 绕行
-; name_en: Detour
-; par: 10
-########
-#     .#
-#    @$#
-#  # $ #
-# #    #
-## .   #
-########
+; name: 灯笼
+; name_en: Lantern
+; par: 35
+; solution: URUURUULDULLDRRURDLDRDLLLDLURULURRR
+   ###
+ ### ###
+##     ##
+#  $$$. #
+#.  #  .#
+#       #
+##     ##
+ ###@###
+   ###
 ---
 ; level: 1-5
-; name: 错身
-; name_en: Pass By
-; par: 12
-########
-#.     #
-# #  $ #
-#$     #
-#@     #
-# ## . #
-########
+; name: 双喜
+; name_en: Double Joy
+; par: 79
+; solution: DLLDDDDDLLUURLDDRRUUUULLUURRDDDDDRRRRUUUULLLRRRDDDDDRRUULRDDLLULLLLUUUURRRRDDDD
+###########
+#  .#@#.  #
+# #   $ # #
+#   # #   #
+### ### ###
+# $ # #$$ #
+# #     # #
+#  .# #.  #
+###########
 ---
 ; level: 1-6
-; name: 退路
-; name_en: Retreat
-; par: 13
-########
-#      #
-# ## @ #
-#  . $ #
-# $ #  #
-# .    #
-########
----
-; level: 1-7
-; name: 夹缝
-; name_en: Crevice
-; par: 10
-########
-#      #
-#      #
-# $  # #
-#. $  ##
-## +   #
-########
----
-; level: 1-8
-; name: 收束
-; name_en: Close
-; par: 11
-########
-##    +#
-#     $#
-# # .  #
-#    $ #
-# #    #
-########
+; name: 窗花
+; name_en: Lattice
+; par: 55
+; solution: RURRRDRRULLLLDLUUUUURRRURRDLDLURDDDRDLLLLDLUUUULUURDLDR
+#########
+#  .#.  #
+#     $ #
+#  .# $ #
+## ### ##
+#   #   #
+#  $    #
+#@  #   #
+#########
 ---
 ; level: 2-1
-; name: 第一次舍弃
-; name_en: First Sacrifice
-; par: 9
-#########
-#+$     #
-##   $.##
-#      ##
-#     # #
-#  o  $ #
-#########
+; name: 第一块补丁
+; name_en: First Patch
+; tip: c_pit
+; par: 7
+; solution: LLLLLLL
+ ###   ###
+## ##### ##
+#.  $o  $@#
+## ##### ##
+ ###   ###
 ---
 ; level: 2-2
-; name: 填
-; name_en: Fill
-; par: 11
-#########
-#       #
-#       #
-#.# #$  #
-#$# #   #
-#@$ o.  #
-#########
+; name: 铜钱
+; name_en: Copper Coin
+; par: 37
+; solution: URUURURRDRDDDDLLLLULUURURRRLLLDLDDRUU
+  #####
+ ##   ##
+##.$  .##
+#o ### o#
+#$ ###  #
+#@$###  #
+##     ##
+ ##   ##
+  #####
 ---
 ; level: 2-3
-; name: 算术
-; name_en: Arithmetic
-; par: 10
-#########
-#   o # #
-#@$ $ # #
-#       #
-# *#  # #
-#.      #
-#########
+; name: 葫芦
+; name_en: Gourd
+; tip: c_deep
+; par: 38
+; solution: RDRDDLULUULDLDRDRUUUDDRRULDLUUUURULULD
+  #####
+ ##   ##
+ #     #
+ ##.  ##
+  ##O##
+ ## @ ##
+##  $  ##
+#   $$  #
+##     ##
+ #######
 ---
 ; level: 2-4
-; name: 谁去
-; name_en: Who Goes
-; par: 9
-#########
-##  #   #
-#   o   #
-#    #. #
-#@$ $ $ #
-##.     #
-#########
+; name: 石桥
+; name_en: Stone Bridge
+; par: 29
+; solution: LLLULLDDDDRLUUUURRDLULDDDRDRR
+ #######
+##     ##
+# $   $@#
+##o###o##
+#       #
+##.$  .##
+ #######
 ---
 ; level: 2-5
-; name: 两难
-; name_en: Dilemma
-; par: 11
-#########
-#  o    #
-# #    ##
-#   $$@##
-#.  $.  #
-# #     #
-#########
+; name: 莲蓬
+; name_en: Lotus Pod
+; par: 63
+; solution: LLLLDDRRURULDDLLLLULUURURRDDDUUURRDRDDLUUDDDLLLRUURLDDRRURUULDD
+  #######
+ ##    .##
+##  o$o$ ##
+#  o   o$@#
+##  o o$ ##
+ ##.   .##
+  #######
 ---
 ; level: 2-6
-; name: 替身
-; name_en: Stand-in
-; par: 20
-#########
-##    ..#
-## #    #
-#     $ #
-# #  $$@#
-#      o#
-#########
----
-; level: 2-7
-; name: 空缺
-; name_en: Hollow
-; par: 14
-#########
-#.# #   #
-#  o #  #
-# $$    #
-#     $+#
-#  #    #
-#########
----
-; level: 2-8
-; name: 代价
-; name_en: Cost
-; par: 23
-#########
-#.$o#  .#
-#   #   #
-# $     #
-# @  $  #
-# #    ##
-#########
+; name: 渡
+; name_en: Crossing
+; par: 91
+; solution: LULLDRRURDURRURDRDLLLULDDDDLLURDRUUURULLULDLDRRURDDDRDRRULLDLLRUUURULLULDLDRRURDDDLDRLULLDR
+###########
+#    #$   #
+#    $    #
+#   $@    #
+#o###O###o#
+#   $ $   #
+##  . .  ##
+ #########
 ---
 ; level: 3-1
-; name: 滑
-; name_en: Slick
-; par: 26
-##########
-#  .   # #
-#  # # $ #
-#   $ .  #
-#   @ ~# #
-#     ~  #
-##########
+; name: 初雪
+; name_en: First Snow
+; tip: c_ice
+; par: 12
+; solution: LULULDDLDRRR
+ #######
+##     ##
+# $~~~  #
+#  ~~~ @#
+#  ~~~ .#
+##     ##
+ #######
 ---
 ; level: 3-2
-; name: 刹车
-; name_en: Brake
-; par: 19
-##########
-#        #
-##     ~~#
-#    # $.#
-# $   #@ #
-#.#      #
-##########
+; name: 雪花
+; name_en: Snowflake
+; par: 25
+; solution: LDLDDDRDLLRULUULDRDDDLDRR
+    ###
+ ####~####
+ #  ~~~ @#
+ ## ~#~ ##
+##~~~~~~~##
+#~~#$~$#~~#
+##~~~~~~~##
+ ## ~#~ ##
+ #. ~~~ .#
+ ####~####
+    ###
 ---
 ; level: 3-3
-; name: 停在哪
-; name_en: Where It Stops
-; par: 14
-##########
-#      . #
-#    ## ##
-#~  $    #
-#~ #   $@#
-#~.      #
-##########
+; name: 冰灯
+; name_en: Ice Lantern
+; par: 34
+; solution: LDLLLUUUURRURDRLDRRRLDDDRRULLDLUUU
+   #####
+ ###   ###
+##.$~~~$.##
+#  ~~~~~ .#
+##o#####o##
+# $~~~~~$@#
+##  ~~~  ##
+ ###   ###
+   #####
 ---
 ; level: 3-4
-; name: 借力
-; name_en: Leverage
-; par: 24
-##########
-#    #   #
-# $##  @ #
-#.    ~$##
-#     ~  #
-#     ~ .#
-##########
+; name: 冰壶
+; name_en: Curling
+; par: 32
+; solution: UULLLRDDLULLUURRRRLLDRRRLLLDRRRR
+ ###########
+### ~~~~~  ##
+# $ ~~~~~ . #
+#  $~~~~~ . #
+#  $~~~~~ . #
+### ~~~~~ @##
+ ###########
 ---
 ; level: 3-5
-; name: 长滑
-; name_en: Long Glide
-; par: 17
-##########
-#        #
-#      # #
-#~~#~ $  #
-#    #@*.#
-#     #  #
-##########
+; name: 刹车
+; name_en: Brakes
+; par: 41
+; solution: RRRRURDDDLLDLUUDRRRRDLLLULLLDRRRRURDDDRDL
+###########
+#   ~~~   #
+#@  ~~~$  #
+## #~~~# ##
+# $ ~~~   #
+# $.~~~.  #
+###########
 ---
 ; level: 3-6
-; name: 冰上舞步
-; name_en: Ice Waltz
-; par: 18
-##########
-#      # #
-#   $@   #
-#   # #$ #
-#       .#
-#~.~~   ##
-##########
----
-; level: 3-7
-; name: 不由己
-; name_en: Not Yours
-; par: 16
-##########
-# #   #  #
-#   #$   #
-#  .  .~ #
-#  $   ~ #
-#  @   ~##
-##########
----
-; level: 3-8
-; name: 定
-; name_en: Rest
-; par: 16
-##########
-#       .#
-#    $   #
-#       ##
-#   #~~$~#
-# .  ##@ #
-##########
+; name: 冰湖鱼
+; name_en: Fish Under Ice
+; par: 29
+; solution: ULLLLDLUULULDLDRLDRURRDURRRRR
+  #####
+ ##  .## ##
+## $~  ### #
+#        $ .#
+## $~  ###@#
+ ##  .## ##
+  #####
 ---
 ; level: 4-1
-; name: 开合
-; name_en: Latch
-; par: 17
-##########
-#   *#p  #
-#  .    ##
-##$ #    #
-#    $   #
-#.   @   #
-#   # | ##
-##########
+; name: 顺风
+; name_en: Tailwind
+; tip: c_wind
+; par: 20
+; solution: DDLURULDDDDRUUULURLL
+ #########
+##.  @>v##
+#  #$$#v #
+#  #  #v #
+#  #  #. #
+##      ##
+ #########
 ---
 ; level: 4-2
-; name: 钥匙即货物
-; name_en: Key Is Cargo
+; name: 单行道
+; name_en: One Way
 ; par: 23
-##########
-# #  . ###
-#        #
-#@$   $# #
-#    |   #
-#  . p#$ #
-#     #. #
-##########
+; solution: UURRDDLULDUURDRRRDRURUL
+#########
+#  .#.  #
+# $ >$  #
+#@$ #   #
+#v#####^#
+#.  #   #
+#   <   #
+#   #   #
+#########
 ---
 ; level: 4-3
-; name: 压住
-; name_en: Hold It Down
-; par: 18
-##########
-#p   .#  #
-#+       #
-#$  $ #  #
-# $#  #| #
-#   .#   #
-#       ##
-##########
+; name: 回廊
+; name_en: Merry-go-round
+; par: 30
+; solution: LULUURRRUULLLLLLLDRDDDRRRUUUUU
+###########
+#.      $.#
+# >>> >>v #
+# ^#####v #
+# $#####  #
+# ^#####v #
+# ^<< <<<$#
+#        @#
+###########
 ---
 ; level: 4-4
-; name: 交替
-; name_en: Alternate
-; par: 29
-##########
-#@  |   ##
-#$    $  #
-#  ..#   #
-#.$#  #  #
-# p      #
-#      ###
-##########
+; name: 龙卷
+; name_en: Twister
+; par: 65
+; solution: RDDDLDLDDLLUULULUUDDRRRURLLULLDDDRRDDDRRUURURUUDDLDLLURURRDDDLLLU
+###########
+#.   #@  .#
+#  < .$>  #
+##$##o## ##
+ #   ^ $ #
+ ##  ^  ##
+  ##$^ ##
+   #   #
+   #####
 ---
 ; level: 4-5
-; name: 门后
-; name_en: Behind
-; par: 16
-##########
-#  #    ##
-#        #
-#  #     #
-##$  #$ ##
-#p.*@.   #
-#    |   #
-##########
+; name: 风车
+; name_en: Pinwheel
+; par: 86
+; solution: LLULLDRRRRDRUUUULDLURULLLLULDDDDLDRRRRRRDRUUUULDLURULLLLDLDRULUULURRDDRDLDRRRRURDDRDLL
+######
+#   .######
+#         #
+## v#   < #
+ #   #   #
+# >   #^ ##
+# $   $@  #
+######.   #
+     ######
 ---
 ; level: 4-6
-; name: 轮值
-; name_en: Rotation
-; par: 31
-##########
-#        #
-#  # #   #
-#    # $##
-#  $ #| .#
-#.#p  $  #
-#    .@  #
-##########
----
-; level: 4-7
-; name: 两扇
-; name_en: Two Doors
-; par: 20
-##########
-#   #@*.|#
-#    # * #
-# # $  # #
-#   #  p #
-#  #     #
-#        #
-##########
----
-; level: 4-8
-; name: 守门
-; name_en: Gatekeeper
-; par: 21
-##########
-#    # . #
-#    $|  #
-#    @   #
-## # $ # #
-#.$  p## #
-#     .  #
-##########
+; name: 风筝
+; name_en: Kite
+; par: 90
+; solution: RDRRUULULDDLLDDRRUDRUUDLUURULULLDDDDURRUULULDDDRRDDLLUDLUURRUULLDDULLDDRURRDDLLUUULURRURDD
+    ###
+   ## ##
+  ##   ##
+ ## $   ##
+##.  #$ .##
+#  > @.<  #
+## > #$  ##
+ ##^   ^##
+  #######
 ---
 ; level: 5-1
-; name: 折叠
-; name_en: Fold
-; par: 17
-#########
-#    # 1#
-# 2.    #
-#  #  # #
-#  $  $@#
-# .#    #
-#      ##
-#########
+; name: 薄纸
+; name_en: Tissue
+; tip: c_thin
+; par: 24
+; solution: RRRRDURURDDDLLLLDLUUULUR
+ #########
+##  .#   ##
+# @$ t    #
+##   #$  ##
+#    t    #
+##   #  .##
+ #########
 ---
 ; level: 5-2
-; name: 另一端
-; name_en: Far Side
-; par: 14
-#########
-# 1  2  #
-# .#  $ #
-#      ##
-# $# #  #
-# @     #
-#   #.  #
-#########
+; name: 折扇
+; name_en: Folding Fan
+; par: 33
+; solution: LLRUUULLDRDDDLUURULLULDURRDRRRURD
+ #########
+##   t   ##
+#  t $ t  #
+##.#t t#.##
+ ##   $@##
+  ##   ##
+   ## ##
+    ###
 ---
 ; level: 5-3
-; name: 来回
-; name_en: Round Trip
-; par: 12
+; name: 沙漏
+; name_en: Hourglass
+; par: 33
+; solution: LLRULDLULLDRURUUULURULLDRRDRULURR
 #########
-#       #
-# ##    #
-#     *@#
-##  $#  #
-#    2  #
-# 1.  # #
+#. t t .#
+## $   ##
+ ##   ##
+  ##t##
+ ## t ##
+##   $ ##
+#   . $@#
 #########
 ---
 ; level: 5-4
-; name: 捷径陷阱
-; name_en: Shortcut Trap
-; par: 21
+; name: 荷塘
+; name_en: Lily Pads
+; par: 29
+; solution: LLDURDDDLDRRRRRUUURULLLLLDLDD
 #########
-# #    2#
-# @     #
-# $   # #
-#    . 1#
-#.  # $##
-#   #   #
+#. @t   #
+#$$oto  #
+#ttt ttt#
+#  oto$ #
+#.  t  .#
 #########
 ---
 ; level: 5-5
-; name: 穿墙
-; name_en: Through
-; par: 15
-#########
-#.$     #
-#  #    #
-#      .#
-#    # ##
-#  2 #$ #
-#   1#@ #
-#########
+; name: 蝉翼
+; name_en: Cicada Wings
+; par: 32
+; solution: LULULURLLURRRDDUURRRRDDLULDRRURU
+#####   #####
+# . ##### . #
+# $tt   tt  #
+##t$t # t t##
+ ## $t t$ ##
+  ## . . ##
+   ## @ ##
+    #####
 ---
 ; level: 5-6
-; name: 方向
-; name_en: Bearing
-; par: 17
-#########
-#       #
-#  #   .#
-#   #$  #
-##      #
-#  #1 $@#
-# # 2  .#
-#########
----
-; level: 5-7
-; name: 对折
-; name_en: Halved
-; par: 13
-#########
-#       #
-#  #@$  #
-#  . $  #
-#    #  #
-#   #.  #
-##2  1# #
-#########
----
-; level: 5-8
-; name: 环
-; name_en: Loop
-; par: 18
-#########
-# 1     #
-# .     #
-#   #@# #
-# #  $  #
-# #     #
-# * # 2 #
-#########
+; name: 破茧
+; name_en: Cocoon
+; par: 70
+; solution: LDDLDRRRUDRRRLUULLLLDDDRDRRRRURURUULULUDRDRDDLUDDLDLLLLULUUUURURRRRDDR
+  #######
+ ##t$  t##
+## @###  ##
+#. t   t .#
+# $#$  #  #
+#  t   t  #
+##  ###  ##
+ ##     ##
+  #######
 ---
 ; level: 6-1
-; name: 器物
-; name_en: Tools
-; par: 16
-; items: pull=1,bomb=0,anchor=1
-##########
-#     #  #
-#     ##.#
-#      #.#
-#    # $ #
-# #     $#
-#    # $+#
-##########
+; name: 应门
+; name_en: Knock Knock
+; tip: c_plate
+; par: 23
+; solution: LLDRURRRRDRRULLLLLRDLLU
+ ###   ###
+##.##### ##
+#  @$|    #
+# $p # p  #
+## ##### ##
+ ###   ###
 ---
 ; level: 6-2
-; name: 唯一一次
-; name_en: Only Once
-; par: 9
-; items: pull=1,bomb=0,anchor=1
-##########
-#.       #
-# #   $. #
-##   @$  #
-#     #* #
-# # ##   #
-#   #    #
-##########
+; name: 钥匙孔
+; name_en: Keyhole
+; par: 46
+; solution: LDRRRDDLULULLDRRRLDDDRDDLUUUUULLDRUUURDRDLDDDD
+  #####
+ ## @ ##
+## $   ##
+#  .  p #
+## $ $ ##
+ ###|###
+  #   #
+ ##   ##
+ #  .  #
+ #######
 ---
 ; level: 6-3
-; name: 逆着来
-; name_en: Against It
-; par: 10
-; items: pull=1,bomb=0,anchor=1
-##########
-#        #
-##  #  # #
-#        #
-# . .$## #
-#  $     #
-# #@$ .# #
-##########
+; name: 四合院
+; name_en: Courtyard
+; par: 60
+; solution: LLLULLDRRRDDLURULLLDULDDRRRRRUUUURUULDDDDRDLUUULULLLLLDDDLDR
+###########
+#   ###   #
+#   | |   #
+#   ###   #
+##|#   #|##
+#   $  $ @#
+#  . #$.  #
+#p       p#
+###########
 ---
 ; level: 6-4
-; name: 留给谁
-; name_en: For Whom
-; par: 17
-; items: pull=1,bomb=0,anchor=1
-##########
-# .      #
-##  $+#  #
-# # $ #  #
-# . #    #
-# $ #  # #
-#        #
-##########
+; name: 滑轨门
+; name_en: Sliding Door
+; par: 75
+; solution: RRDLLRURRDLULLDDDDRULUUULLDRURDURRDLLLDDRUDDLLUUUULLDRURDDDUUURDDDDULLDRRDR
+###########
+# @ ~~~   #
+#  $~~~p$ #
+###|###|###
+#   ~~~$  #
+#   ~~~.  #
+##. ~~~ .##
+ #########
 ---
 ; level: 6-5
-; name: 破壁
-; name_en: Breach
-; par: 20
-; items: pull=1,bomb=0,anchor=1
-##########
-#   . #  #
-# #  $@# #
-#  # #$# #
-#    .   #
-##       #
-#  $   . #
-##########
+; name: 宫灯
+; name_en: Palace Lamp
+; par: 100
+; solution: RDRRDDLLDLLULLUDRRRRRURUUULULLLLLDDDRRRRRDDLLLLUDLURDRRRRURUUULULLLLLDDDRDDLURURRRRDRUUUDDLLLLLDLUUU
+   #####
+ ###   ###
+##.     .##
+#   ###   #
+##|# @ #|##
+# p$ o    #
+##$$###  ##
+ #     $ #
+ ###   ###
+   #####
 ---
 ; level: 6-6
-; name: 取舍
-; name_en: Trade-off
-; par: 29
-; items: pull=1,bomb=0,anchor=1
-##########
-# $  .#  #
-# ## @$  #
-#  #.    #
-#    #$# #
-#   #  . #
-#        #
-##########
----
-; level: 6-7
-; name: 工具箱
-; name_en: Toolbox
-; par: 18
-; items: pull=1,bomb=0,anchor=1
-##########
-#        #
-#   #.#  #
-#  $   $@#
-# # $.# ##
-# #  #   #
-#   .    #
-##########
----
-; level: 6-8
-; name: 尽头
-; name_en: End
-; par: 21
-; items: pull=1,bomb=0,anchor=1
-##########
-# .   #  #
-# $    . #
-#   # $  #
-#     #  #
-#  # #   #
-##  *@#  #
-##########
+; name: 城楼
+; name_en: Gatehouse
+; par: 70
+; solution: LRDDLLURRRRRDRRULLLRRRUUULLLLULLDDDRDRRRRLLLLDLLURRRRRDRRULLLRRRUUULUR
+# ### ### #
+###########
+#. $ #   .#
+# $       #
+##|## ##|##
+# $@ #    #
+# $ p     #
+#    #    #
+###########
 ---
 ; level: 7-1
-; name: 回响
-; name_en: Echo
-; par: 20
-; echo: 3
-#########
-#     $+#
-# #    ##
-#     # #
-#     | #
-# #pE.$ #
-#########
+; name: 纸筒
+; name_en: Paper Tube
+; tip: c_portal
+; par: 10
+; solution: RRUUDRURUL
+#####   #####
+#.  #   #  2#
+#1$ #   #   #
+#   #   #@  #
+#####   #####
 ---
 ; level: 7-2
-; name: 过去的自己
-; name_en: Past Self
-; par: 33
-; echo: 3
-#########
-##  p   #
-#    #  #
-#  E#   #
-#  #  $|#
-# $ ..@ #
-#########
+; name: 三进宫
+; name_en: Three Halls
+; par: 35
+; solution: UURDDRDLDLUUURDUURDDLRUULRLLDRDRUUU
+#############
+#.  #   #  .#
+#   # 1 #   #
+# 1 #   # 2 #
+# $ # 2 # $ #
+#   #   #@$ #
+#############
 ---
 ; level: 7-3
-; name: 两个人
-; name_en: Two of You
-; par: 22
-; echo: 3
-#########
-# . $@  #
-#E  .   #
-#p# |$  #
-#   ##  #
-#     # #
-#########
+; name: 双生岛
+; name_en: Twin Isles
+; par: 27
+; solution: LDLUULLDRDRUURULDLURLDUDRRU
+ ####   ####
+##. ## ## .##
+#    # #    #
+# 1  # #2   #
+# $  # #  $@#
+##  ## ##  ##
+ ####   ####
 ---
 ; level: 7-4
-; name: 铺路
-; name_en: Pave the Way
-; par: 25
-; echo: 3
+; name: 月洞门
+; name_en: Moon Gate
+; par: 40
+; solution: RDDRRRULLULDLDRRRRRRLLLUURRRDLDLURULLLLL
+  #######
+ ##     ##
+## $ 1   ##
+#        .#
+###########
+#.@      .#
+##   2$$ ##
+ ##     ##
+  #######
+---
+; level: 7-5
+; name: 滑入虚空
+; name_en: Into the Void
+; par: 61
+; solution: LLLLLDLDLLURURRRDDRRULLLDLUULLDRDDLLULURRRDLDLLULRRDRULULRRRR
+ #########
+##  ~~~$1##
+# $ ~~~ $ #
+#   ~~~   #
+#####~#####
+#.  ~~~  .#
+# 2 ~~~  @#
+##  ~~~  ##
+ #########
+---
+; level: 7-6
+; name: 迷楼
+; name_en: Labyrinth Tower
+; par: 91
+; solution: LLLULLDLDDDRDLLLLLLRUUUULLDRRLURDDULRRRRRRUUUURRLRDLULRLDDDRDLLLLLLURUUULLDRRRUUUDDRRRDRUUU
+  #######
+ ##     ##
+## 2$   @##
+#### # ####
+#  .# #.1 #
+# 1 # #$$ #
+### ### ###
+#       $ #
+#2        #
+###########
+---
+; level: 8-1
+; name: 红与青
+; name_en: Red and Teal
+; tip: c_red
+; par: 21
+; solution: DRDRDRRRUUULULLLDDLDR
+ #######
+##     ##
+#@r #   #
+#  ###  #
+# $R#   #
+##.    ##
+ #######
+---
+; level: 8-2
+; name: 对调
+; name_en: Trade Places
+; par: 35
+; solution: RURDLDDRRULLLDLULUDLLUURRRRDLRURURD
+ #########
+##       ##
+#         #
+# #% @ !# #
+#         #
+##       ##
+ #########
+---
+; level: 8-3
+; name: 花开两朵
+; name_en: Two Blossoms
+; par: 47
+; solution: RRRRRDDDDLUULRDDLUUDLUULLDRURRDDLURULRRRRDRRUUL
+ ###   ###
+## ##### ##
+#@ R   .$ #
+# R     . #
+# r ro    #
+### $$  ###
+  ##   ##
+   #   #
+   #####
+---
+; level: 8-4
+; name: 鸳鸯
+; name_en: Mandarin Ducks
+; par: 39
+; solution: LLULLDDLLRDDLULURRRRDLLDLULULURURRRRURD
+  ### ###
+ ##  #  ##
+##    r  ##
+#  .#$#R @#
+#  .$  R  #
+## r     ##
+ ##     ##
+  #######
+---
+; level: 8-5
+; name: 太极
+; name_en: Taiji
+; par: 84
+; solution: DLLULUURDDDRDDLULUDRRULUULLDRURDDRDDLULUURDLDRURDLUULLURURDDLDDRDRUURUURRURDDRDLDLUU
+  #######
+ ## #   ##
+##   #   ##
+#   #  .$##
+#  r#@#   #
+## R$ #   #
+##   #   ##
+ ##  .# ##
+  #######
+---
+; level: 8-6
+; name: 棋盘
+; name_en: Checkerboard
+; par: 62
+; solution: RURDDRRDDRRULDLURULULLULDDRRURURDDLDDRRULDLUUDDLLUURLDDLLURDRU
 #########
-#   .#E #
-#   |$ ##
-#@$ .# p#
-#    #  #
+##  #  ##
+#@$.rR  #
+## R .r##
+#   # $ #
 #       #
 #########
 ---
-; level: 7-5
-; name: 同时
-; name_en: Simultaneous
-; par: 17
-; echo: 3
-#########
-#    E p#
-#    #  #
-#  #   ##
-##. $@$ #
-#  .|   #
-#########
----
-; level: 7-6
-; name: 替我站着
-; name_en: Stand for Me
-; par: 18
-; echo: 3
-#########
-##   Ep #
-#   #   #
-#  #  . #
-# $. #$ #
-# @   | #
-#########
----
-; level: 7-7
-; name: 重放
-; name_en: Replay
-; par: 19
-; echo: 3
-#########
-#p      #
-#  $ .  #
-# E  ## #
-##      #
-#  #.|$@#
-#########
----
-; level: 7-8
-; name: 共谋
-; name_en: Conspiracy
-; par: 24
-; echo: 3
-#########
-# .##   #
-#     $ #
-#   #$ |#
-#   E@#.#
-#   p   #
-#########
----
-; level: 8-1
-; name: 深坑
-; name_en: Deepwell
-; par: 24
-##########
-#   #    #
-#    $$~~#
-##    O  #
-#@*    . #
-# #   $ ##
-#.$ ###  #
-##########
----
-; level: 8-2
-; name: 两个才够
-; name_en: Two Will Do
-; par: 16
-##########
-## #     #
-#@$  . $.#
-##  #   ##
-#  $~#O  #
-# $ . #  #
-#   ~$   #
-##########
----
-; level: 8-3
-; name: 沉
-; name_en: Sink
-; par: 23
-##########
-#   O    #
-## # $@$.#
-#  #     #
-#       .#
-##$$  ## #
-#  # .~$~#
-##########
----
-; level: 8-4
-; name: 混流
-; name_en: Confluence
-; par: 20
-##########
-#  . #   #
-###$ @$  #
-#O  *  ###
-#  # #   #
-#      $ #
-#     .$ #
-##########
----
-; level: 8-5
-; name: 层叠
-; name_en: Layered
-; par: 14
-##########
-#.$ #@$.##
-#  $ #  ##
-#        #
-#$$# #   #
-# .      #
-#~~~O #  #
-##########
----
-; level: 8-6
-; name: 算清
-; name_en: Count It
-; par: 20
-##########
-# O      #
-#~.~  #  #
-#$   $ .##
-# #  @$  #
-# $ # # $#
-###     .#
-##########
----
-; level: 8-7
-; name: 不够用
-; name_en: Not Enough
-; par: 24
-##########
-#        #
-#O$#    $#
-#  ~#    #
-# $#  .$ #
-#  ~ #*  #
-# .## @# #
-##########
----
-; level: 8-8
-; name: 见底
-; name_en: Bottom
-; par: 17
-##########
-###O .#  #
-#       *#
-#~~. $ $ #
-# $# @  ##
-#       ##
-##  $    #
-##########
----
 ; level: 9-1
-; name: 方寸
-; name_en: Fangcun
-; par: 19
-##########
-##    ~  #
-#    ## *#
-#. $# ~ ##
-#   o  p #
-## |#  $ #
-#. $@#   #
-##########
+; name: 红线
+; name_en: Red Thread
+; tip: c_pull
+; par: 32
+; solution: URRLLDDDDRRRURpUUULLLDLDDRDRRRUUU
+ #######
+##.$H .##
+# @ #   #
+#  # #  #
+#   #   #
+## $   ##
+ #######
 ---
 ; level: 9-2
-; name: 乱
-; name_en: Disorder
-; par: 41
-##########
-## @p |..#
-#  $ $$  #
-#   ## $ #
-#    #   #
-#    .#o #
-#  #   ###
-##########
+; name: 剪刀
+; name_en: Scissors
+; tip: c_bomb
+; par: 40
+; solution: UUURLULUURDDDDLDDRUbRRRUUURUULDDDDRDLLLUU
+#########
+# S #   #
+#   #   #
+#  .#   #
+### $ ###
+#   #   #
+# .$#   #
+#  @#   #
+#########
 ---
 ; level: 9-3
-; name: 十五步之前
-; name_en: Fifteen Moves Back
-; par: 22
-##########
-# @#  ## #
-# $~|  . #
-#  ~#.  o#
-#. ~ $$ ##
-#p  #  $ #
-#     # ##
-##########
+; name: 换位符
+; name_en: Trading Faces
+; tip: c_swap
+; par: 34
+; solution: DDLDDRUURULLLLDLLURRRRDRRULLLLDLsUD
+ ####   ####
+##  ##### @##
+#   o X$o   #
+#   o   o   #
+#o  o . o $o#
+##  #####  ##
+ ####   ####
 ---
 ; level: 9-4
-; name: 看不见的墙
-; name_en: Invisible Wall
-; par: 26
-##########
-##     $ #
-#   o  $@#
-##     # #
-# ~   ## #
-#|~# *.# #
-# ~# .$p #
-##########
+; name: 图钉
+; name_en: Pushpin
+; tip: c_anchor
+; par: 30
+; solution: RDURDDLRRDLLDLaRUULLLULDDLDRaU
+ #########
+##   #@  ##
+#    # $$ #
+#    t.   #
+#    #    #
+##  .#A  ##
+ #########
 ---
 ; level: 9-5
-; name: 一念
-; name_en: One Thought
-; par: 12
-##########
-##@#    ##
-#|$ #    #
-# p.  ## #
-# o . #  #
-# $   #~*#
-# $    ~ #
-##########
+; name: 百宝箱
+; name_en: Treasure Chest
+; par: 42
+; solution: LLLDLLUUUULLURRDbRRRDLRDDRDLLLLULLURRRURRUsR
+ #########
+##S  #   ##
+#   .#.  $#
+#### $$####
+#X   #    #
+#    #   @#
+# .       #
+###########
 ---
 ; level: 9-6
-; name: 回不去
-; name_en: No Way Back
-; par: 19
-##########
-#+$     ##
-##  o $. #
-#  #   |##
-#   #$   #
-#      p #
-# #  ##* #
-##########
----
-; level: 9-7
-; name: 全局
-; name_en: Whole Board
-; par: 15
-##########
-# # p #  #
-# $@$ |  #
-#  .~ #  #
-#o$*~ ## #
-#  #.    #
-#   ##   #
-##########
----
-; level: 9-8
-; name: 寸
-; name_en: Inch
-; par: 45
-##########
-#  #  ~  #
-#@$  *~p.#
-### o#~# #
-##       #
-# $   $. #
-#|   ##  #
-##########
+; name: 针线盒
+; name_en: Sewing Box
+; par: 52
+; solution: RDDDRRDLUUUpLURDDDDRDLLLLLLULLUDDRRRRRURUUULbLLLULDDDD
+###########
+#    #@ $ #
+#   $#   $#
+##  ###  ##
+#S   #    #
+#    #   H#
+#  .   .  #
+###########
 ---
 ; level: 10-1
-; name: 逆位
-; name_en: Reversal
-; par: 24
-###########
-# #2  .$ .#
-# O.$ $ #~#
-#.@    ##~#
-# $ ###  ~#
-#   # 1 #$#
-#    $    #
-###########
+; name: 照镜子
+; name_en: Looking Glass
+; tip: c_twin
+; par: 11
+; solution: LURUULDLDRR
+ ####   ####
+##  ## ##  ##
+#    # #M$  #
+# $ .# #.   #
+##@ ## ##  ##
+ ####   ####
 ---
 ; level: 10-2
-; name: 终
-; name_en: Final
-; par: 27
-###########
-# ##.#    #
-#@$      .#
-#$#    #$.#
-#     O  $#
-#     #   #
-#     2$ 1#
-###########
+; name: 剪影
+; name_en: Silhouettes
+; par: 24
+; solution: RUUULLDURRDRDLDLLURRDRUU
+###### ######
+#.   # #   .#
+#  $M# ##$# #
+#    # #    #
+#    # #  @ #
+###### ######
 ---
 ; level: 10-3
-; name: 无路
-; name_en: No Road
-; par: 20
-###########
-#    # .  #
-##1  $.$$##
-#    #. ~O#
-#    $ 2~ #
-##*#    ~$#
-##@ #   # #
-###########
+; name: 隔墙开门
+; name_en: Open It For Me
+; par: 45
+; solution: DLLURRUULLDDRRDDDLLURRDRUUURULDDRUULDLUUURULL
+#############
+#    .#.    #
+#M    #p    #
+###|##### ###
+#   $ # $ |@#
+#     #     #
+#############
 ---
 ; level: 10-4
-; name: 倒数
-; name_en: Countdown
-; par: 27
-##########
-#    2#  #
-# # # 1. #
-# ~  $  $#
-#O~   $# #
-# ~ .   $#
-# ~ #@$. #
-##########
+; name: 蝶影
+; name_en: Moth and Shadow
+; par: 28
+; solution: DLULDRRUUULDRDDLLURRDLRRULLD
+####     ####
+#  ### ###  #
+#@  t###t   #
+##   # #   ##
+ ##$ # #. ##
+##   # #M$ ##
+#    ### $  #
+# .### ###. #
+####     ####
 ---
 ; level: 10-5
-; name: 最后一次
-; name_en: Last Time
-; par: 16
-##########
-#  $     #
-#  $     #
-#$.     ##
-#   $2~ O#
-# # .$~# #
-##  1@.# #
-##########
+; name: 重逢
+; name_en: Reunion
+; par: 39
+; solution: ULLDDRRRRRRUURRDDLLLLLLLLUURRRDLDRRRRRR
+#############
+#     #     #
+#  #  #$M#  #
+#.      $  .#
+###v##^##v###
+#     #   $ #
+#     #    @#
+#     #     #
+#############
 ---
 ; level: 10-6
-; name: 尽
-; name_en: Exhausted
-; par: 30
+; name: 纸娃娃
+; name_en: Paper Dolls
+; par: 51
+; solution: LURRRRRRRRRLULULLLLLDRDLDLLURRRUULULLDRURDDRDLLRRRR
+ ###     ###
+## ##   ## ##
+#   #####   #
+#@ # $      #
+###  ### $###
+#.   .    $.#
+#   ##### M #
+#####   #####
+---
+; level: 11-1
+; name: 回响
+; name_en: Echo
+; tip: c_pad
+; par: 26
+; echo: 3
+; solution: DDRRULUe(D)LRRRRDRRULLLLLULDD
+ #########
+##   #   ##
+# @E |    #
+#  p$#    #
+##.  #   ##
+ #########
+---
+; level: 11-2
+; name: 空谷足音
+; name_en: Footfalls
+; par: 51
+; echo: 4
+; solution: RDRRULDLDLLURRRRLe(RUDL)LURDDRRRULLDLUURDURRDLDDDLDRRR
+ #########
+##@$~~~ p##
+# $E~~~   #
+#   ~~~   #
+#####|#####
+#         #
+##      .##
+ #########
+---
+; level: 11-3
+; name: 山谷
+; name_en: Valley
+; par: 39
+; echo: 3
+; solution: DDLDLRULLLLDLLURRRRRDDLURRULe(DL)RLLLLLDLU
+###     ###
+# ## # ##@#
+# .#####. #
+#    | E$ #
+##   #p$ ##
+ ##  #  ##
+  #######
+---
+; level: 11-4
+; name: 一唱一和
+; name_en: Call and Response
+; par: 49
+; echo: 3
+; solution: UURe(U)RURLRLDDRULLLLLLRULLDRDDLULURRRRRRLUURRDDRDLL
+ #########
+##   #   ##
+#    # p 2#
+#  $1| E $#
+#    #.   #
+##   #@  ##
+ #########
+---
+; level: 11-5
+; name: 昨日之我
+; name_en: Yesterday's Me
+; par: 51
+; echo: 3
+; solution: DDRe(LLU)RLRDDLLLLLLDLLUUURUULDDDDRRRRRRRDRUUULUURDDDD
 ###########
-# @#~   $ #
-# $ ~## $ #
-#   ~ .$ ##
-#2 #.$ #  #
-# . $ 1   #
-# #  ## O.#
+#    # @  #
+#    |p   #
+#    #  E #
+#|#######|#
+#$     $  #
+#.   #   .#
 ###########
 ---
-; level: 10-7
-; name: 极
-; name_en: Extreme
-; par: 16
+; level: 11-6
+; name: 余音绕梁
+; name_en: Lingering Note
+; par: 84
+; echo: 4
+; solution: ULLLLDe(URU)LRLDDRRRDRRULLLLDLUUURURRRDDULULLDLLURRRLLDDDRRRDRRULUULURDDDLLLDLUUULURDRU
+   #####
+ ###.p.###
+##      t##
+#  $E# $@ #
+###|###|###
+#      $  #
+##       ##
+ #########
+---
+; level: 12-1
+; name: 冰火两重天
+; name_en: Ice and Fire
+; par: 36
+; solution: DDRDDLULDLURRURULLLULDRDRDRRULLLLDLU
 ###########
-#   @* $  #
-#2$ #O    #
-#    .##  #
-##        #
-#  $#1$   #
-#   #.    #
+#   ~~~ @ #
+#   ~~~   #
+#.. ~#~$RR#
+#  $~~~rr #
+#   ~~~   #
 ###########
 ---
-; level: 10-8
-; name: 方寸之间
-; name_en: Within an Inch
-; par: 14
+; level: 12-2
+; name: 巧匠
+; name_en: The Artisan
+; par: 35
+; solution: LURRRRULDLpDLURRURDLDRRRULLLLLDLsURDL
+   #####
+ ### $H###
+## $X    ##
+#. @tttt .#
+#o#######o#
+#         #
+##       ##
+ ### $ ###
+   #####
+---
+; level: 12-3
+; name: 镜中奇遇
+; name_en: Through the Mirror
+; par: 33
+; solution: DDRDRRUUURULULDDLLURRURDDDRDLLUDL
+ #####   #####
+##  ### ###  ##
+#     # # $ r #
+#  . M# #  R  #
+#     # #     #
+# $   # #.    #
+##   ## ## @ ##
+ #####   #####
+---
+; level: 12-4
+; name: 借道
+; name_en: Detour in Time
+; par: 42
+; echo: 3
+; solution: LLLULLLLLLLUe(RR)DRRRRRRRRRRRRDRRULLLLDLURULL
 ###########
-# .  $ 12 #
-#   O     #
-##$     $ #
-##  .# #  #
-# ~ $* $. #
-# ~#@# ####
+#.   #    #
+#2  $|  $ #
+#   @#    #
 ###########
+# E p     #
+#       $1#
+###########
+---
+; level: 12-5
+; name: 鱼跃
+; name_en: Leaping Fish
+; par: 62
+; solution: RRDRRUURUULDDRRDDLLULLLUURRRDULLDDRRDLRRULURRUULDLULRDDRRRRRRR
+  #######
+ ##. $  ##  ##
+## $^    ###  #
+#@  #   o  > .#
+##  v$   ###  #
+ ##. $  ##  ##
+  #######
+---
+; level: 12-6
+; name: 方寸
+; name_en: Fangcun
+; par: 100
+; solution: RDRDRRULLDLLUURDDDDLDRRRRRRDRRULLRRRUUULULLLLLLRRRRRRDRRULLLLDRRLLULLLDLLLUURDDDDLDRURRRDRRRURRUURUL
+#############
+#@ #  #  #  #
+#  Rr | $.  #
+#     #  $r #
+##v#######^##
+#     #     #
+#  .  p  R  #
+#     #     #
+#############
+---

@@ -71,7 +71,13 @@ def main():
     from fangcun.ui.app import Game, W, H
     from fangcun.ui import fonts
 
-    screen = pygame.display.set_mode((W, H))
+    try:
+        # logical size stays W x H, the window scales freely
+        screen = pygame.display.set_mode((W, H),
+                                         pygame.SCALED | pygame.RESIZABLE)
+    except pygame.error as exc:
+        note('scaled display refused: %s' % exc)
+        screen = pygame.display.set_mode((W, H))
     pygame.display.set_caption('FANGCUN')
     note('display ready')
 

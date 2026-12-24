@@ -10,11 +10,15 @@ Two decisions here carry most of the design weight.
    difficulty lives in reaching par, which unlimited undo does not help
    with at all.
 
-2. The deadlock indicator informs but never acts.  It shows a quiet marker
+2. The lost-position mark informs but never acts.  It shows a quiet note
    when the position is provably lost.  It does not pop up, does not
-   restart for you, and is off by default in the last two chapters.  Being
-   told you are dead saves pointless shoving; being *rescued* would remove
-   the tension the whole game is built on.
+   restart for you, and stays silent in the finale.  Being told you are dead
+   saves pointless shoving; being *rescued* would remove the tension the
+   whole game is built on.
+
+Every action a player takes goes through ``apply`` -> ``rules.step_game``
+and costs what ``rules.action_cost`` says, so the number on screen and the
+solver's par are always counting the same thing.
 """
 
 import json
@@ -25,21 +29,27 @@ import threading
 
 import pygame
 
-from ..core.board import UP, DOWN, LEFT, RIGHT
+from ..core.board import (UP, DOWN, LEFT, RIGHT, DIRS, PULL, BOMB, ANCHOR,
+                          SWAP, ITEM_KEYS)
 from ..core.rules import (step_game, start_recording, finish_recording,
-                          try_anchor)
+                          action_cost)
 from ..levels.loader import load_file
 from ..solver.deadlock import DeadlockTable
-from ..solver.search import Solver  # noqa: F401  (demo + hints)
+from ..solver.search import Solver
 from . import fonts
+from . import sprites as S
+from . import theme
 from .i18n import Lang
-from .render import (Renderer, reserve, BG, TEXT, TEXT_DIM, PANEL,
-                     PANEL_EDGE, BOX_DONE, PLAYER, GOAL_RING, DEAD_CELL)
+from .paper import (Canvas, CREAM, bordered, clamp, ease_out, mix, pop, shade,
+                    shadow, textured)
+from .render import Renderer, thumbnail
+from .scenery import Curtain, Scenery, W, H
 
-W, H = 1000, 700
 KEY_DELAY = 250
-KEY_REPEAT = 90
+KEY_REPEAT = 105
 CHEAT_GAP = 400
+WALK_MS = 95                  # pace of click-to-walk
+LIBRARY = 2                   # bump when levels change so scores stay honest
 
 DIR_KEYS = {
     pygame.K_UP: UP, pygame.K_w: UP,
@@ -47,37 +57,35 @@ DIR_KEYS = {
     pygame.K_LEFT: LEFT, pygame.K_a: LEFT,
     pygame.K_RIGHT: RIGHT, pygame.K_d: RIGHT,
 }
+ITEM_KEYCODES = {pygame.K_1: PULL, pygame.K_2: BOMB,
+                 pygame.K_3: ANCHOR, pygame.K_4: SWAP}
+CONFIRM = (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE)
 
+STAGE = pygame.Rect(24, 86, 980, 690)
+PANEL = pygame.Rect(1022, 24, 234, 752)
 
-# Codex pages.  Ordered by the chapter that introduces each element, so
-# reading it top to bottom mirrors the order the game teaches them in.
+# Codex pages, roughly in the order the game teaches them.
 CODEX = [
-    (u'\u57fa\u7840', 'Basics', [
-        ('wall', 'c_wall', 'c_wall_d'),
-        ('goal', 'c_goal', 'c_goal_d'),
-        ('box', 'c_box', 'c_box_d'),
-        ('box_done', 'c_boxdone', 'c_boxdone_d'),
-        ('player', 'c_player', 'c_player_d'),
-    ]),
-    (u'\u5730\u5f62', 'Terrain', [
-        ('pit', 'c_pit', 'c_pit_d'),
-        ('deep', 'c_deep', 'c_deep_d'),
-        ('ice', 'c_ice', 'c_ice_d'),
-        ('portal_a', 'c_portal', 'c_portal_d'),
-    ]),
-    (u'\u673a\u5173', 'Mechanisms', [
-        ('plate', 'c_plate', 'c_plate_d'),
-        ('door', 'c_door', 'c_door_d'),
-        ('pad', 'c_pad', 'c_pad_d'),
-        ('echo', 'c_echo', 'c_echo_d'),
-    ]),
-    (u'\u9053\u5177', 'Items', [
-        ('floor', 'c_pull', 'c_pull_d'),
-        ('floor', 'c_bomb', 'c_bomb_d'),
-        ('floor', 'c_anchor', 'c_anchor_d'),
-    ]),
+    ('p_basic', [('wall', 'c_wall'), ('goal', 'c_goal'), ('box', 'c_box'),
+                 ('box_done', 'c_boxdone'), ('player', 'c_player')]),
+    ('p_terrain', [('pit', 'c_pit'), ('deep', 'c_deep'), ('ice', 'c_ice'),
+                   ('thin', 'c_thin'), ('wind', 'c_wind')]),
+    ('p_mech', [('plate', 'c_plate'), ('door', 'c_door'),
+                ('portal', 'c_portal'), ('pad', 'c_pad'),
+                ('echo', 'c_echo')]),
+    ('p_people', [('red', 'c_red'), ('red_goal', 'c_red_goal'),
+                  ('twin', 'c_twin')]),
+    ('p_items', [('pull', 'c_pull'), ('bomb', 'c_bomb'),
+                 ('anchor', 'c_anchor'), ('swap', 'c_swap')]),
 ]
+SAMPLE_OF = dict((key, kind) for _, rows in CODEX for kind, key in rows)
 
+EMBLEMS = {1: 'box', 2: 'pit', 3: 'ice', 4: 'wind', 5: 'thin', 6: 'door',
+           7: 'portal', 8: 'red', 9: 'bomb', 10: 'twin', 11: 'pad',
+           12: 'box_done'}
+
+
+# ------------------------------------------------------------------- save
 
 def save_path():
     base = os.path.expanduser('~')
@@ -93,8 +101,9 @@ def save_path():
 class Save(object):
 
     def __init__(self):
-        self.data = {'levels': {}, 'lang': 'zh',
+        self.data = {'library': LIBRARY, 'levels': {}, 'lang': 'zh',
                      'deadlock': True, 'anim': True}
+        self.migrated = False
         self.load()
 
     def load(self):
@@ -102,10 +111,20 @@ class Save(object):
             f = open(save_path(), 'r', encoding='utf-8')
             got = json.load(f)
             f.close()
-            if isinstance(got, dict):
-                self.data.update(got)
         except Exception:
-            pass
+            return
+        if not isinstance(got, dict):
+            return
+        old = got.get('library', 1)
+        if old != LIBRARY:
+            # "3-4" is a different puzzle now.  Keeping its old record would
+            # show a best that nobody can match, so set it aside instead.
+            if got.get('levels'):
+                got['levels_v%s' % old] = got['levels']
+                self.migrated = True
+            got['levels'] = {}
+            got['library'] = LIBRARY
+        self.data.update(got)
 
     def flush(self):
         try:
@@ -118,11 +137,12 @@ class Save(object):
     def rec(self, key):
         return self.data['levels'].get(key, {})
 
-    def clear_level(self, key, moves, stars):
+    def clear_level(self, key, moves, stars, rated=True):
+        """Record a clear.  Unrated clears (demo, skip) count as cleared but
+        never touch the best score."""
         cur = self.data['levels'].setdefault(key, {})
         cur['cleared'] = True
-        cur['tries'] = cur.get('tries', 0) + 1
-        if 'best' not in cur or moves < cur['best']:
+        if rated and ('best' not in cur or moves < cur['best']):
             cur['best'] = moves
         cur['stars'] = max(cur.get('stars', 0), stars)
         self.flush()
@@ -130,6 +150,25 @@ class Save(object):
     def attempt(self, key):
         cur = self.data['levels'].setdefault(key, {})
         cur['tries'] = cur.get('tries', 0) + 1
+
+
+# --------------------------------------------------------------- paper UI
+
+@S.cached
+def card(w, h, color, radius=14, edge=3, lift=6):
+    """A sheet of paper with a shadow.  Blit at (x - 12, y - 12)."""
+    c = Canvas(w, h, ss=2, base=color)
+    c.rect(shade(color, .45) if sum(color) < 600 else CREAM, 0, 0, w, h,
+           radius)
+    c.rect(color, edge, edge, w - 2 * edge, h - 2 * edge,
+           max(2, radius - edge))
+    sheet = textured(c.done())
+    out = pygame.Surface((w + 24, h + 24 + lift), pygame.SRCALPHA)
+    out.fill((30, 16, 30, 0))
+    sh = shadow(sheet, 6, 84, 12)
+    out.blit(sh, (lift // 2, lift))
+    out.blit(sheet, (12, 12))
+    return out.convert_alpha()
 
 
 class Game(object):
@@ -144,49 +183,63 @@ class Game(object):
         self.levels = self._load_levels()
         self.chapters = sorted(set(b.chapter for b in self.levels))
         self.scene = 'menu'
+        self.scenes = {}                   # chapter -> Scenery
+        self.curtain = Curtain()
+        self.time = 0.0
         self.menu_i = 0
         self.chapter_i = 0
         self.level_i = 0
+        self.codex_page = 0
+        self.settings_i = 0
         self.running = True
+        self.hot = []                      # clickable areas of this frame
+        self.mouse = (-1, -1)
+        self.texts = {}
         self.cheat_open = False
         self.cheat_i = 0
-        self.cheat_used = False
-        self.show_dead_cells = False
         self.last_shift = -9999
         self.toast = ''
         self.toast_t = 0
         self.board = None
+        self.job = 0                       # id of the newest solver request
+        self.solver = None
+        self._reset_play()
+        if self.save.migrated:
+            self.set_toast(self._t('migrated'), 4200)
+
+    def _reset_play(self):
         self.state = None
-        self.history = []
+        self.history = []                  # (state, moves) before each turn
         self.moves = 0
         self.dl = None
         self.dead_cells = frozenset()
         self.is_dead_now = False
-        self.rec_base = None
-        self.rec_hist = 0
+        self.rec_base = None               # (state, moves, history length)
+        self.rec_wait = 0.0                # full tape: rewind when it hits 0
         self.hint_tier = 0
         self.hint_cells = ()
-        self.hint_thread = None
-        self.hint_busy = False
-        self.hint_solution = None
+        self.on_line = {}                  # state -> rest of known solution
+        self.stop_solver()
+        self.answer = None
+        self.asking = None                 # 'hint' or 'demo' while solving
         self.autoplay = None
         self.autoplay_t = 0
-        self.won = False
-        self.win_t = 0
-        self.repeat_key = None
-        self.repeat_t = 0
-        self.repeat_started = False
-        # -1 = none, 0 = hook, 1 = bomb.  Both need a direction, so pressing
-        # the item key only arms it; the next arrow spends it.  Arming is
-        # cancelled by any other key so a stray press can't eat a charge.
-        self.pending_item = -1
         self.demo_mode = False
         self.demo_paused = False
         self.demo_speed = 1.0
         self.demo_total = 0
-        self.demo_busy = False
-        self.demo_sol = None
-        self.codex_page = 0
+        self.won = False
+        self.win_t = 0
+        self.new_best = False
+        self.stamped = 0
+        self.cheat_used = False
+        self.show_dead_cells = False
+        self.pending_item = -1
+        self.walk = []
+        self.walk_t = 0
+        self.repeat_key = None
+        self.repeat_t = 0
+        self.repeat_started = False
 
     # ------------------------------------------------------------- levels
 
@@ -221,46 +274,84 @@ class Game(object):
     def key_of(self, board):
         return '%d-%d' % (board.chapter, board.index)
 
+    def cleared(self, board):
+        return bool(self.save.rec(self.key_of(board)).get('cleared'))
+
     def cleared_in(self, ch):
-        n = 0
-        for b in self.chapter_levels(ch):
-            if self.save.rec(self.key_of(b)).get('cleared'):
-                n += 1
-        return n
+        return sum(1 for b in self.chapter_levels(ch) if self.cleared(b))
 
     def unlocked(self, ch):
-        if ch <= 1 or self.save.data.get('all_unlocked'):
+        i = self.chapters.index(ch)
+        if i == 0 or self.save.data.get('all_unlocked'):
             return True
-        prev = self.chapter_levels(ch - 1)
-        if not prev:
-            return True
-        return self.cleared_in(ch - 1) >= int(math.ceil(len(prev) * 0.6))
+        prev = self.chapters[i - 1]
+        need = int(math.ceil(len(self.chapter_levels(prev)) * 0.6))
+        return self.cleared_in(prev) >= need
+
+    def continue_at(self):
+        """First level still to be cleared among the open chapters."""
+        for b in self.levels:
+            if self.unlocked(b.chapter) and not self.cleared(b):
+                return b
+        return self.levels[0]
+
+    # ------------------------------------------------------------- scenes
+
+    def scenery(self, ch=0):
+        if ch not in self.scenes:
+            self.scenes[ch] = Scenery(theme.of(ch) if ch else theme.MENU,
+                                      ch + 1)
+        return self.scenes[ch]
+
+    def go(self, scene, before=None):
+        """Change scene behind the paper curtain."""
+        th = self.board_theme() if self.scene == 'play' else theme.MENU
+
+        def switch():
+            if before:
+                before()
+            self.scene = scene
+        self.curtain.go(switch, th.wall, instant=not self.rend.enabled)
+
+    def board_theme(self):
+        return theme.of(self.board.chapter) if self.board else theme.MENU
+
+    def open_level(self, board):
+        self.chapter_i = self.chapters.index(board.chapter)
+        self.level_i = self.chapter_levels(board.chapter).index(board)
+
+        def ready():
+            # Everything is cut out and cached on first use.  Do that now,
+            # behind the closed curtain, not in the middle of the intro.
+            self.start_level(board)
+            intro, self.rend.intro = self.rend.intro, 1e9
+            self.draw_play()
+            self.rend.intro = intro
+        self.go('play', ready)
 
     # --------------------------------------------------------------- play
 
-    def start_level(self, board):
+    def stage_rect(self):
+        r = STAGE.copy()
+        if self.board.tip:
+            r.height -= 84
+        return r
+
+    def start_level(self, board, intro=True):
         self.board = board
+        self._reset_play()
         self.state = board.start_state
-        self.history = []
-        self.moves = 0
         self.dl = DeadlockTable(board)
         self.dead_cells = self.dl.dead_cells
-        self.is_dead_now = False
-        self.rec_base = None
-        self.hint_tier = 0
-        self.hint_cells = ()
-        self.hint_solution = None
-        self.hint_busy = False
-        self.autoplay = None
-        self.won = False
-        self.cheat_used = False
-        self.show_dead_cells = False
+        st, line = board.start_state, list(board.solution)
+        for k, act in enumerate(line):
+            self.on_line[st] = line[k:]
+            st = step_game(board, st, act)
+            if st is None:                 # stale recording: ignore it
+                self.on_line = {}
+                break
         self.scene = 'play'
-        # stale motions reference the previous state's cells; leaving them
-        # in place makes a restart-mid-animation flicker the old board
-        self.rend.motions = []
-        self.rend.anim_len = 0.0
-        self.rend.anim_t = 0.0
+        self.rend.reset(board, self.state, self.stage_rect(), intro)
         self.save.attempt(self.key_of(board))
 
     def stars_for(self, moves):
@@ -273,191 +364,325 @@ class Game(object):
             s = 1
         if self.hint_tier >= 3 or self.cheat_used:
             return 0
-        if self.hint_tier == 2:
-            s = min(s, 1)
-        elif self.hint_tier == 1:
-            s = min(s, 2)
-        return s
+        return min(s, 3 - self.hint_tier)
 
     def apply(self, action):
         """Apply one action.  NEVER gated on animation.
 
-        v1.0 refused input while a move animation played.  That felt fine
-        for an 80ms step but an ice slide runs 360ms, and during it every
-        keypress -- including Z and R -- was silently swallowed.  Dropping
-        a player's input is never acceptable in a puzzle game: the logical
+        v1.0 refused input while a move animation played.  Dropping a
+        player's input is never acceptable in a puzzle game: the logical
         state advances immediately and the renderer catches up, cutting the
         previous animation short if it has to.
         """
-        if self.won:
-            return
-        nxt = step_game(self.board, self.state, action)
+        if self.won or self.state is None:
+            return False
+        if self.rec_wait > 0:              # tape is full: rewind first
+            self.end_recording()
+        trace = []
+        nxt = step_game(self.board, self.state, action, trace)
         if nxt is None:
-            self.rend.bump()
-            return
-        self.history.append(self.state)
-        self.rend.begin(self.board, self.state, nxt)
+            self.rend.bump(action[1] if action[0] == 'move' else None)
+            return False
+        self.history.append((self.state, self.moves))
+        self.rend.begin(self.board, self.state, nxt, trace, action)
         self.state = nxt
-        # a macro echo (tier-3 hint playback) supersedes any armed recorder
-        if action[0] == 'echo':
-            self.rec_base = None
-            self.moves += len(action[1])
-        else:
-            self.moves += 1
+        self.moves += action_cost(action)
+        self.hint_cells = ()
         self._after_move()
+        return True
 
     def _after_move(self):
         st = self.state
-        board = self.board
-        # stepping onto a pad arms the recorder automatically
-        if (st.rec is None and st.echo < 0 and board.echo_limit > 0
-                and st.player in board.echo_pads and self.rec_base is None):
-            armed = start_recording(board, st, len(self.history))
-            if armed is not None:
-                self.state = armed
-                self.rec_base = armed
-                self.rec_hist = len(self.history)
-        self.is_dead_now = bool(self.dl.is_dead(self.state))
-        if self.state.is_won(board):
+        self.is_dead_now = bool(self.dl.is_dead(st))
+        if st.is_won(self.board):
             self.won = True
             self.win_t = 0
-            stars = self.stars_for(self.moves)
-            self.save.clear_level(self.key_of(board), self.moves, stars)
+            self.walk = []
+            self.repeat_key = None
+            key = self.key_of(self.board)
+            best = self.save.rec(key).get('best')
+            rated = not (self.cheat_used or self.hint_tier >= 3)
+            self.new_best = rated and (best is None or self.moves < best)
+            self.save.clear_level(key, self.moves,
+                                  self.stars_for(self.moves), rated)
+            self.rend.celebrate()
+        elif st.rec is not None and len(st.rec) >= self.board.echo_limit:
+            self.rec_wait = 420.0
+
+    # -- echo -------------------------------------------------------------
+
+    def toggle_recording(self):
+        if self.won:
+            return
+        if self.state.rec is not None:
+            self.end_recording()
+            return
+        armed = start_recording(self.board, self.state)
+        if armed is None:
+            if self.board.echo_limit:
+                self.set_toast(self._t('rec_done' if self.state.echo >= 0
+                                       else 'rec_where'))
+            return
+        self.pending_item = -1
+        self.rec_base = (self.state, self.moves, len(self.history))
+        self.state = armed
 
     def end_recording(self):
+        self.rec_wait = 0.0
         if self.state.rec is None or self.rec_base is None:
             return
         seq = self.state.rec
-        if not seq:
-            self.state = self.rec_base._replace(rec=None, rec_mark=-1)
-            self.rec_base = None
-            return
-        self.history = self.history[:self.rec_hist]
-        self.state = finish_recording(self.rec_base, seq)
+        base, moves, depth = self.rec_base
         self.rec_base = None
+        now = self.state
+        del self.history[depth:]
+        if seq:
+            # walking the tape was real footwork, so it stays on the counter
+            self.history.append((base, moves))
+            self.state = finish_recording(base, seq)
+            self.moves = moves + len(seq)
+        else:
+            self.state = base
+        self.rend.begin(self.board, now, self.state)
         self.is_dead_now = bool(self.dl.is_dead(self.state))
 
+    # -- undo, restart ------------------------------------------------------
+
     def undo(self):
-        if not self.history or self.won:
+        if self.won or self.state is None:
             return
-        self.state = self.history.pop()
-        self.moves = max(0, self.moves - 1)
-        if self.rec_base is not None and len(self.history) < self.rec_hist:
+        self.pending_item = -1
+        self.hint_cells = ()
+        self.walk = []
+        self.rec_wait = 0.0
+        if self.rec_base and len(self.history) <= self.rec_base[2]:
+            self.state = self.rec_base[0]  # nothing on tape: just disarm
             self.rec_base = None
-            self.state = self.state._replace(rec=None, rec_mark=-1)
-        self.rend.motions = []
-        self.rend.anim_len = 0
+            return
+        if not self.history:
+            return
+        now = self.state
+        self.state, self.moves = self.history.pop()
+        self.rend.begin(self.board, now, self.state)
         self.is_dead_now = bool(self.dl.is_dead(self.state))
 
     def restart(self):
-        self.start_level(self.board)
+        used, tier = self.cheat_used, self.hint_tier
+        self.start_level(self.board, intro=False)
+        # a restart must not launder a demo or a hint into three stars the
+        # moment after they were shown... but a fresh visit to the level may
+        self.cheat_used, self.hint_tier = used, tier
 
-    # --------------------------------------------------------------- hint
+    # -- items --------------------------------------------------------------
 
-    def request_hint(self):
-        if self.hint_busy or self.won:
+    def aims(self, slot=None):
+        """[(direction, cell)] where the armed item would do something."""
+        slot = self.pending_item if slot is None else slot
+        if slot not in (PULL, BOMB, SWAP):
+            return []
+        out = []
+        for d in DIRS:
+            if step_game(self.board, self.state,
+                         (ITEM_KEYS[slot], d)) is not None:
+                out.append((d, self.state.player + self.board.deltas[d]))
+        return out
+
+    def use_item(self, slot):
+        if self.won or self.state.rec is not None:
             return
-        self.hint_tier = min(3, self.hint_tier + 1)
-        if self.hint_solution is None:
-            self.hint_busy = True
-            self.hint_thread = threading.Thread(target=self._solve_hint)
-            self.hint_thread.daemon = True
-            self.hint_thread.start()
-        else:
-            self._use_hint()
-
-    def _solve_hint(self):
-        try:
-            s = Solver(self.board, max_nodes=400000, timeout=8.0)
-            sol = s.solve(self.state)
-            self.hint_solution = sol
-        except Exception:
-            self.hint_solution = None
-        self.hint_busy = False
-
-    def _use_hint(self):
-        sol = self.hint_solution
-        if not sol:
-            self.set_toast(self.lang('no_hint'))
+        if slot == ANCHOR:
+            self.pending_item = -1
+            self.apply(('anchor',))
             return
-        board = self.board
-        st = self.state
-        first_box = None
-        dest = None
-        cur = st
-        for a in sol:
-            nxt = step_game(board, cur, a)
-            if nxt is None:
-                break
-            moved = cur.boxes - nxt.boxes
-            if moved:
-                first_box = list(moved)[0]
-                arrived = nxt.boxes - cur.boxes
-                dest = list(arrived)[0] if arrived else None
-                break
-            cur = nxt
-        if self.hint_tier == 1 and first_box is not None:
-            self.hint_cells = (first_box,)
-        elif self.hint_tier == 2 and first_box is not None:
-            self.hint_cells = tuple(c for c in (first_box, dest)
-                                    if c is not None)
-        elif self.hint_tier >= 3:
-            self.hint_cells = ()
-            self.autoplay = list(sol)
-            self.autoplay_t = 0
+        if self.pending_item == slot or self.state.items[slot] <= 0:
+            self.pending_item = -1
+            if self.state.items[slot] <= 0:
+                self.rend.bump()
+            return
+        if not self.aims(slot):
+            self.set_toast(self._t('no_target'))
+            self.rend.bump()
+            return
+        self.pending_item = slot
 
-    # -------------------------------------------------------------- demo
+    def push_dir(self, d):
+        """A direction from the keyboard or the mouse."""
+        slot, self.pending_item = self.pending_item, -1
+        if slot >= 0:
+            return self.apply((ITEM_KEYS[slot], d))
+        return self.apply(('move', d))
 
-    def start_demo(self):
-        """Cheat: replay the optimal line from the opening position.
+    # -- click to walk ------------------------------------------------------
 
-        Deliberately restarts the level first.  Demonstrating from the
-        current position would show how to finish whatever mess the player
-        already made; showing it from the start is what actually teaches
-        the idea the level is built around.
+    def click_cell(self, cell):
+        b, st = self.board, self.state
+        diff = cell - st.player
+        for d in DIRS:
+            if b.deltas[d] == diff:
+                self.push_dir(d)
+                return
+        if self.pending_item >= 0:         # aim at any cell in that line
+            x0, y0 = b.xy(st.player)
+            x1, y1 = b.xy(cell)
+            if x0 == x1 or y0 == y1:
+                self.push_dir(RIGHT if x1 > x0 else LEFT if x1 < x0
+                              else DOWN if y1 > y0 else UP)
+            else:
+                self.pending_item = -1
+            return
+        self.walk = self.find_walk(cell)
+        self.walk_t = WALK_MS
+
+    def find_walk(self, cell):
+        """Shortest stroll to a cell that disturbs nothing on the way.
+
+        With a twin or a live echo every step has consequences, so there
+        only neighbouring cells can be clicked.
         """
-        if self.demo_busy or self.board is None:
+        b, st = self.board, self.state
+        if cell not in b.floor_cells or st.twin >= 0 or st.equeue \
+                or st.rec is not None:
+            return []
+        seen = {st.player: []}
+        queue = [st]
+        while queue:
+            cur = queue.pop(0)
+            if cur.player == cell:
+                return seen[cell]
+            for d in DIRS:
+                nxt = step_game(b, cur, ('move', d))
+                if nxt is None or nxt.player in seen:
+                    continue
+                if nxt.boxes != st.boxes or nxt.thin != st.thin:
+                    continue
+                seen[nxt.player] = seen[cur.player] + [('move', d)]
+                queue.append(nxt)
+        return []
+
+    # --------------------------------------------------------- hint, demo
+
+    def stop_solver(self):
+        if self.solver is not None:
+            self.solver.cancelled = True
+            self.solver = None
+        self.job += 1
+
+    def ask(self, purpose):
+        """Find a line from the current state, on a thread if need be."""
+        known = self.on_line.get(self.state)
+        self.stop_solver()
+        self.asking = purpose
+        if known is not None:
+            self.answer = (self.job, known, '')
             return
-        self.cheat_used = True
-        self.start_level(self.board)
-        self.cheat_used = True          # start_level resets it
-        self.demo_busy = True
-        self.demo_sol = None
-        t = threading.Thread(target=self._solve_demo)
+        job, start = self.job, self.state
+        solver = self.solver = Solver(self.board, max_nodes=900000,
+                                      timeout=20.0)
+
+        def work():
+            try:
+                sol = solver.solve(start)
+                self.answer = (job, sol, solver.reason)
+            except Exception as exc:
+                self.answer = (job, None, repr(exc))
+        t = threading.Thread(target=work)
         t.daemon = True
         t.start()
 
-    def _solve_demo(self):
-        try:
-            s = Solver(self.board, max_nodes=1500000, timeout=25.0)
-            self.demo_sol = s.solve(self.board.start_state)
-        except Exception:
-            self.demo_sol = None
-        self.demo_busy = False
-
-    def _launch_demo(self):
-        sol = self.demo_sol
-        self.demo_sol = None
-        if not sol:
-            self.set_toast(self.lang('demo_fail'))
-            self.demo_mode = False
+    def take_answer(self):
+        if self.answer is None:
             return
-        self.autoplay = list(sol)
-        self.demo_total = len(sol)
-        self.demo_mode = True
-        self.demo_paused = False
+        job, sol, reason = self.answer
+        self.answer = None
+        if job != self.job:
+            return                         # the position has moved on
+        purpose, self.asking = self.asking, None
+        if not sol:
+            if purpose == 'demo':
+                self.set_toast(self._t('demo_fail'))
+            else:
+                lost = reason in ('unreachable', 'exhausted')
+                self.set_toast(self._t('hint_lost' if lost else 'no_hint'))
+            return
+        if purpose == 'demo':
+            self._play_line(sol)
+        else:
+            self._show_hint(sol)
+
+    def request_hint(self):
+        if self.asking or self.won or self.autoplay is not None:
+            return
+        if self.state.rec is not None:
+            self.end_recording()
+        self.walk = []
+        self.ask('hint')
+
+    def _show_hint(self, sol):
+        """Tier 1 marks the box, tier 2 adds where it goes, tier 3 plays it
+        out.  The rating only drops once there is something to show."""
+        self.hint_tier = min(3, self.hint_tier + 1)
+        if self.hint_tier >= 3:
+            self._play_line(sol, demo=False)
+            return
+        cur, first, dest = self.state, None, None
+        for act in sol:
+            nxt = step_game(self.board, cur, act)
+            gone = cur.boxes - nxt.boxes
+            if gone:
+                first = min(gone)
+                arrived = nxt.boxes - cur.boxes
+                dest = min(arrived) if arrived else None
+                break
+            cur = nxt
+        cells = (first,) if self.hint_tier == 1 else (first, dest)
+        self.hint_cells = tuple(c for c in cells if c is not None)
+
+    def _play_line(self, sol, demo=True):
+        """Feed a solution through the same controls a player has.  An echo
+        step is unfolded into really recording it."""
+        steps = []
+        for act in sol:
+            if act[0] == 'echo':
+                steps.append(('rec',))
+                steps += [('move', d) for d in act[1]]
+                steps.append(('stop',))
+            else:
+                steps.append(act)
+        self.autoplay = steps
         self.autoplay_t = 0
+        self.demo_mode = demo
+        self.demo_paused = False
+        self.demo_total = len(steps)
+
+    def start_demo(self):
+        """Cheat: play the optimal line from the opening position.
+
+        Restarts first.  Showing how to finish whatever mess is on the board
+        teaches nothing; showing it from the start teaches the idea the
+        level is built around.
+        """
+        self.start_level(self.board, intro=False)
+        self.cheat_used = True
+        self.ask('demo')
 
     def stop_demo(self):
         self.autoplay = None
         self.demo_mode = False
         self.demo_paused = False
 
+    def _auto_step(self):
+        act = self.autoplay.pop(0)
+        if act[0] in ('rec', 'stop'):
+            if (self.state.rec is None) == (act[0] == 'rec'):
+                self.toggle_recording()
+        elif not self.apply(act):
+            self.stop_demo()
+
     # -------------------------------------------------------------- toast
 
-    def set_toast(self, text):
+    def set_toast(self, text, ms=2200):
         self.toast = text
-        self.toast_t = 2200
+        self.toast_t = ms
 
     # -------------------------------------------------------------- input
 
@@ -471,107 +696,139 @@ class Game(object):
             else:
                 self.last_shift = now
             return
-
+        if ev.key == pygame.K_F11:
+            self.toggle_fullscreen()
+            return
         if self.cheat_open:
             self.on_cheat_key(ev)
             return
+        getattr(self, 'on_%s_key' % self.scene)(ev)
 
-        if self.scene == 'menu':
-            self.on_menu_key(ev)
-        elif self.scene == 'chapters':
-            self.on_chapters_key(ev)
-        elif self.scene == 'levels':
-            self.on_levels_key(ev)
-        elif self.scene == 'codex':
-            self.on_codex_key(ev)
-        elif self.scene == 'settings':
-            self.on_settings_key(ev)
-        elif self.scene == 'play':
-            self.on_play_key(ev)
+    def on_click(self, pos, button=1):
+        """Left click presses whatever was drawn last under the cursor;
+        right click is undo on the board and back everywhere else."""
+        self.mouse = pos
+        if button == 3:
+            if self.scene == 'play' and not self.cheat_open:
+                self.undo()
+            else:
+                self.on_key(pygame.event.Event(pygame.KEYDOWN,
+                                               key=pygame.K_ESCAPE, mod=0))
+            return
+        if button != 1:
+            return
+        for rect, fn in reversed(self.hot):
+            if rect.collidepoint(pos):
+                fn()
+                return
+        if self.cheat_open:
+            self.cheat_open = False
+        elif self.scene == 'play' and not self.won and not self.demo_mode \
+                and self.autoplay is None:
+            cell = self.rend.cell_at(pos)
+            if cell is not None:
+                self.click_cell(cell)
+
+    MENU = ('start', 'chapters', 'codex', 'settings', 'quit')
+
+    def menu_pick(self, i):
+        self.menu_i = i
+        what = self.MENU[i]
+        if what == 'start':
+            self.open_level(self.continue_at())
+        elif what == 'quit':
+            self.running = False
+        else:
+            self.go(what)
 
     def on_menu_key(self, ev):
+        n = len(self.MENU)
         if ev.key in (pygame.K_UP, pygame.K_w):
-            self.menu_i = (self.menu_i - 1) % 5
+            self.menu_i = (self.menu_i - 1) % n
         elif ev.key in (pygame.K_DOWN, pygame.K_s):
-            self.menu_i = (self.menu_i + 1) % 5
-        elif ev.key in (pygame.K_RETURN, pygame.K_SPACE):
-            if self.menu_i in (0, 1):
-                self.scene = 'chapters'
-            elif self.menu_i == 2:
-                self.codex_page = 0
-                self.scene = 'codex'
-            elif self.menu_i == 3:
-                self.scene = 'settings'
-            else:
-                self.running = False
+            self.menu_i = (self.menu_i + 1) % n
+        elif ev.key in CONFIRM:
+            self.menu_pick(self.menu_i)
         elif ev.key == pygame.K_ESCAPE:
             self.running = False
 
+    @staticmethod
+    def _grid_move(ev, i, n, cols):
+        d = DIR_KEYS.get(ev.key)
+        step = {LEFT: -1, RIGHT: 1, UP: -cols, DOWN: cols}.get(d, 0)
+        return (i + step) % n
+
+    def pick_chapter(self, i):
+        self.chapter_i = i
+        if self.unlocked(self.chapters[i]):
+            self.level_i = 0
+            self.go('levels')
+        else:
+            self.set_toast(self._t('unlock_hint'))
+
     def on_chapters_key(self, ev):
-        n = len(self.chapters)
-        if ev.key in (pygame.K_LEFT, pygame.K_a):
-            self.chapter_i = (self.chapter_i - 1) % n
-        elif ev.key in (pygame.K_RIGHT, pygame.K_d):
-            self.chapter_i = (self.chapter_i + 1) % n
-        elif ev.key in (pygame.K_UP, pygame.K_w):
-            self.chapter_i = (self.chapter_i - 5) % n
-        elif ev.key in (pygame.K_DOWN, pygame.K_s):
-            self.chapter_i = (self.chapter_i + 5) % n
-        elif ev.key in (pygame.K_RETURN, pygame.K_SPACE):
-            ch = self.chapters[self.chapter_i]
-            if self.unlocked(ch):
-                self.level_i = 0
-                self.scene = 'levels'
-            else:
-                self.set_toast(self.lang('unlock_hint'))
+        if ev.key in DIR_KEYS:
+            self.chapter_i = self._grid_move(ev, self.chapter_i,
+                                             len(self.chapters), 6)
+        elif ev.key in CONFIRM:
+            self.pick_chapter(self.chapter_i)
         elif ev.key == pygame.K_ESCAPE:
-            self.scene = 'menu'
+            self.go('menu')
 
     def on_levels_key(self, ev):
-        ch = self.chapters[self.chapter_i]
-        items = self.chapter_levels(ch)
-        n = len(items)
-        if ev.key in (pygame.K_LEFT, pygame.K_a):
-            self.level_i = (self.level_i - 1) % n
-        elif ev.key in (pygame.K_RIGHT, pygame.K_d):
-            self.level_i = (self.level_i + 1) % n
-        elif ev.key in (pygame.K_UP, pygame.K_w):
-            self.level_i = (self.level_i - 4) % n
-        elif ev.key in (pygame.K_DOWN, pygame.K_s):
-            self.level_i = (self.level_i + 4) % n
-        elif ev.key in (pygame.K_RETURN, pygame.K_SPACE):
-            self.start_level(items[self.level_i])
+        items = self.chapter_levels(self.chapters[self.chapter_i])
+        if ev.key in DIR_KEYS:
+            self.level_i = self._grid_move(ev, self.level_i, len(items), 3)
+        elif ev.key in CONFIRM:
+            self.open_level(items[self.level_i])
         elif ev.key == pygame.K_ESCAPE:
-            self.scene = 'chapters'
+            self.go('chapters')
+
+    def turn_page(self, step):
+        self.codex_page = (self.codex_page + step) % len(CODEX)
 
     def on_codex_key(self, ev):
-        pages = len(CODEX)
-        if ev.key in (pygame.K_LEFT, pygame.K_a, pygame.K_UP, pygame.K_w):
-            self.codex_page = (self.codex_page - 1) % pages
-        elif ev.key in (pygame.K_RIGHT, pygame.K_d, pygame.K_DOWN,
-                        pygame.K_s, pygame.K_SPACE):
-            self.codex_page = (self.codex_page + 1) % pages
-        elif ev.key == pygame.K_l:
-            self.lang.toggle()
-            self.save.data['lang'] = self.lang.code
-            self.save.flush()
+        if ev.key in DIR_KEYS:
+            self.turn_page(-1 if DIR_KEYS[ev.key] in (LEFT, UP) else 1)
+        elif ev.key in CONFIRM:
+            self.turn_page(1)
         elif ev.key == pygame.K_ESCAPE:
-            self.scene = 'menu'
+            self.go('menu')
+
+    SETTINGS = ('lang', 'deadlock_on', 'anim_on', 'full_on')
+
+    def toggle_setting(self, i):
+        self.settings_i = i
+        name = self.SETTINGS[i]
+        data = self.save.data
+        if name == 'lang':
+            self.lang.toggle()
+            data['lang'] = self.lang.code
+        elif name == 'deadlock_on':
+            data['deadlock'] = not data.get('deadlock', True)
+        elif name == 'anim_on':
+            data['anim'] = not data.get('anim', True)
+            self.rend.enabled = data['anim']
+        else:
+            self.toggle_fullscreen()
+        self.save.flush()
+
+    def toggle_fullscreen(self):
+        try:
+            pygame.display.toggle_fullscreen()
+        except pygame.error:
+            pass
 
     def on_settings_key(self, ev):
-        if ev.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_l):
-            self.lang.toggle()
-            self.save.data['lang'] = self.lang.code
-            self.save.flush()
-        elif ev.key == pygame.K_k:
-            self.save.data['deadlock'] = not self.save.data.get('deadlock', True)
-            self.save.flush()
-        elif ev.key == pygame.K_j:
-            self.save.data['anim'] = not self.save.data.get('anim', True)
-            self.rend.enabled = bool(self.save.data['anim'])
-            self.save.flush()
+        n = len(self.SETTINGS)
+        if ev.key in (pygame.K_UP, pygame.K_w):
+            self.settings_i = (self.settings_i - 1) % n
+        elif ev.key in (pygame.K_DOWN, pygame.K_s):
+            self.settings_i = (self.settings_i + 1) % n
+        elif ev.key in CONFIRM or ev.key in DIR_KEYS:
+            self.toggle_setting(self.settings_i)
         elif ev.key == pygame.K_ESCAPE:
-            self.scene = 'menu'
+            self.go('menu')
 
     def on_play_key(self, ev):
         if self.demo_mode:
@@ -587,148 +844,152 @@ class Game(object):
                     self.restart()
             return
         if self.won:
-            if ev.key in (pygame.K_RETURN, pygame.K_SPACE):
+            if ev.key in CONFIRM:
                 self.next_level()
             elif ev.key == pygame.K_r:
                 self.restart()
             elif ev.key == pygame.K_ESCAPE:
-                self.scene = 'levels'
+                self.go('levels')
             return
 
+        self.walk = []
+        if self.autoplay is not None:      # any key takes back control
+            self.stop_demo()
         if ev.key in DIR_KEYS:
-            d = DIR_KEYS[ev.key]
-            if self.pending_item == 0:
-                self.pending_item = -1
-                self.apply(('pull', d))
-            elif self.pending_item == 1:
-                self.pending_item = -1
-                self.apply(('bomb', d))
-            else:
-                self.apply(('move', d))
-                self.repeat_key = ev.key
-                self.repeat_t = 0
-                self.repeat_started = False
+            armed = self.pending_item >= 0
+            self.push_dir(DIR_KEYS[ev.key])
+            if not armed:
+                self._hold(ev.key)
             return
+        if ev.key in ITEM_KEYCODES:
+            self.use_item(ITEM_KEYCODES[ev.key])
+            return
+        was_armed = self.pending_item >= 0
         self.pending_item = -1
         if ev.key in (pygame.K_z, pygame.K_BACKSPACE):
             self.undo()
-            self.repeat_key = ev.key
-            self.repeat_t = 0
-            self.repeat_started = False
+            self._hold(ev.key)
         elif ev.key == pygame.K_r:
             self.restart()
         elif ev.key == pygame.K_t:
-            self.end_recording()
+            self.toggle_recording()
         elif ev.key == pygame.K_h:
             self.request_hint()
-        elif ev.key == pygame.K_1:
-            if self.state.items[0] > 0:
-                self.pending_item = 0
-            else:
-                self.rend.bump()
-        elif ev.key == pygame.K_2:
-            if self.state.items[1] > 0:
-                self.pending_item = 1
-            else:
-                self.rend.bump()
-        elif ev.key == pygame.K_3:
-            nxt = try_anchor(self.board, self.state)
-            if nxt is not None:
-                self.history.append(self.state)
-                self.state = nxt
-                self._after_move()
-            else:
-                self.rend.bump()
-        elif ev.key == pygame.K_ESCAPE:
-            self.scene = 'levels'
+        elif ev.key == pygame.K_ESCAPE and not was_armed:
+            self.go('levels')
+
+    def _hold(self, key):
+        self.repeat_key = key
+        self.repeat_t = 0
+        self.repeat_started = False
+
+    CHEATS = ('cheat_demo', 'cheat_skip', 'cheat_all', 'cheat_dead',
+              'cheat_close')
+
+    def cheat_pick(self, i):
+        self.cheat_i = i
+        what = self.CHEATS[i]
+        playing = self.scene == 'play' and self.board is not None
+        if what == 'cheat_demo' and playing:
+            self.cheat_open = False
+            self.start_demo()
+        elif what == 'cheat_skip' and playing:
+            self.cheat_open = False
+            self.save.clear_level(self.key_of(self.board), 0, 0, False)
+            self.next_level()
+        elif what == 'cheat_all':
+            self.save.data['all_unlocked'] = True
+            self.save.flush()
+            self.cheat_open = False
+        elif what == 'cheat_dead' and playing:
+            self.show_dead_cells = not self.show_dead_cells
+            self.cheat_used = True
+        elif what == 'cheat_close':
+            self.cheat_open = False
 
     def on_cheat_key(self, ev):
+        n = len(self.CHEATS)
         if ev.key in (pygame.K_UP, pygame.K_w):
-            self.cheat_i = (self.cheat_i - 1) % 5
+            self.cheat_i = (self.cheat_i - 1) % n
         elif ev.key in (pygame.K_DOWN, pygame.K_s):
-            self.cheat_i = (self.cheat_i + 1) % 5
-        elif ev.key in (pygame.K_RETURN, pygame.K_SPACE):
-            if self.cheat_i == 0 and self.scene == 'play':
-                self.cheat_open = False
-                self.start_demo()
-            elif self.cheat_i == 1 and self.scene == 'play':
-                self.cheat_used = True
-                self.save.clear_level(self.key_of(self.board), self.moves, 0)
-                self.cheat_open = False
-                self.next_level()
-            elif self.cheat_i == 2:
-                self.save.data['all_unlocked'] = True
-                self.save.flush()
-                self.cheat_open = False
-            elif self.cheat_i == 3:
-                self.show_dead_cells = not self.show_dead_cells
-                self.cheat_used = True
-            else:
-                self.cheat_open = False
+            self.cheat_i = (self.cheat_i + 1) % n
+        elif ev.key in CONFIRM:
+            self.cheat_pick(self.cheat_i)
         elif ev.key == pygame.K_ESCAPE:
             self.cheat_open = False
 
     def next_level(self):
-        ch = self.chapters[self.chapter_i]
-        items = self.chapter_levels(ch)
+        items = self.chapter_levels(self.chapters[self.chapter_i])
         if self.level_i + 1 < len(items):
-            self.level_i += 1
-            self.start_level(items[self.level_i])
-        else:
-            self.scene = 'levels'
+            self.open_level(items[self.level_i + 1])
+            return
+
+        def on():
+            if self.chapter_i + 1 < len(self.chapters):
+                self.chapter_i += 1
+        self.go('chapters', on)
 
     # --------------------------------------------------------------- loop
 
     def update(self, dt):
+        self.time += dt
+        self.curtain.tick(dt)
+        ch = self.board.chapter if self.scene == 'play' else \
+            self.chapters[self.chapter_i] if self.scene == 'levels' else 0
+        self.scenery(ch).tick(dt)
         self.rend.tick(dt)
         if self.toast_t > 0:
             self.toast_t -= dt
+        if self.scene == 'play':
+            self.update_play(dt)
 
-        if self.hint_busy is False and self.hint_solution is not None \
-                and self.hint_tier > 0 and not self.hint_cells \
-                and self.autoplay is None:
-            self._use_hint()
+    def update_play(self, dt):
+        self.take_answer()
+        if self.rec_wait > 0:
+            self.rec_wait -= dt
+            if self.rec_wait <= 0:
+                self.end_recording()
 
         if self.repeat_key is not None:
-            keys = pygame.key.get_pressed()
-            if not keys[self.repeat_key]:
+            if not pygame.key.get_pressed()[self.repeat_key]:
                 self.repeat_key = None
             else:
                 self.repeat_t += dt
-                need = KEY_DELAY if not self.repeat_started else KEY_REPEAT
-                if self.repeat_t >= need:
+                need = KEY_REPEAT if self.repeat_started else KEY_DELAY
+                if self.repeat_t >= need and not self.won:
                     self.repeat_t = 0
                     self.repeat_started = True
-                    if self.scene == 'play' and not self.won:
-                        if self.repeat_key in DIR_KEYS:
-                            self.apply(('move', DIR_KEYS[self.repeat_key]))
-                        elif self.repeat_key in (pygame.K_z,
-                                                 pygame.K_BACKSPACE):
-                            self.undo()
-
-        if self.demo_busy is False and self.demo_sol is not None:
-            self._launch_demo()
-
-        if self.autoplay is not None and not self.rend.busy():
-            if not (self.demo_mode and self.demo_paused):
-                self.autoplay_t += dt
-                # demo runs slower than a hint replay: it is meant to be
-                # watched and understood, not skipped past
-                gap = (240.0 / self.demo_speed) if self.demo_mode else 110.0
-                if self.autoplay_t > gap:
-                    self.autoplay_t = 0
-                    if self.autoplay:
-                        self.apply(self.autoplay.pop(0))
+                    if self.repeat_key in DIR_KEYS:
+                        self.apply(('move', DIR_KEYS[self.repeat_key]))
                     else:
-                        self.autoplay = None
-                        self.demo_mode = False
+                        self.undo()
+
+        if self.walk:
+            self.walk_t += dt
+            if self.walk_t >= WALK_MS:
+                self.walk_t = 0
+                self.apply(self.walk.pop(0))
+
+        if self.autoplay is not None and not self.demo_paused:
+            self.autoplay_t += dt
+            # a demo is meant to be watched and understood, not skipped past
+            gap = 300.0 / self.demo_speed if self.demo_mode else 190.0
+            if self.autoplay_t > gap and not self.rend.busy():
+                self.autoplay_t = 0
+                if self.autoplay:
+                    self._auto_step()
+                else:
+                    self.stop_demo()
 
         if self.won:
+            before = self.win_t
             self.win_t += dt
+            if before < 380 <= self.win_t and self.rend.enabled:
+                self.rend.confetti()
 
     def run(self):
         while self.running:
-            dt = self.clock.tick(60)
+            dt = min(100, self.clock.tick(60))
             for ev in pygame.event.get():
                 if ev.type == pygame.QUIT:
                     self.running = False
@@ -737,412 +998,654 @@ class Game(object):
                 elif ev.type == pygame.KEYUP:
                     if ev.key == self.repeat_key:
                         self.repeat_key = None
+                elif ev.type == pygame.MOUSEMOTION:
+                    self.mouse = ev.pos
+                elif ev.type == pygame.MOUSEBUTTONDOWN:
+                    self.on_click(ev.pos, ev.button)
             self.update(dt)
             self.draw()
             pygame.display.flip()
+        self.stop_solver()
         self.save.flush()
 
-    # ------------------------------------------------------------ drawing
+    # ------------------------------------------------------- drawing tools
 
     def _t(self, key, *a):
         return self.lang(key, *a)
 
-    def _stars(self, surf, x, y, n, size=13):
-        for i in range(3):
-            col = BOX_DONE if i < n else (86, 86, 92)
-            pts = []
-            for k in range(10):
-                ang = math.pi / 2 + k * math.pi / 5
-                r = size if k % 2 == 0 else size * 0.45
-                pts.append((x + i * (size * 2.4) + r * math.cos(ang),
-                            y - r * math.sin(ang)))
-            pygame.draw.polygon(surf, col, pts)
+    def text(self, text, size, color, pos, anchor='topleft', bold=False):
+        key = (text, size, color, bold)
+        img = self.texts.get(key)
+        if img is None:
+            if len(self.texts) > 600:
+                self.texts.clear()
+            img = fonts.get(size, bold).render(text, True, color)
+            self.texts[key] = img
+        r = img.get_rect(**{anchor: (int(pos[0]), int(pos[1]))})
+        self.screen.blit(img, r)
+        return r
+
+    def fit_text(self, text, size, color, pos, width, anchor='topleft'):
+        while size > 11 and fonts.get(size).size(text)[0] > width:
+            size -= 1
+        return self.text(text, size, color, pos, anchor)
+
+    def paragraph(self, text, size, color, x, y, width, lines=3, lead=1.35):
+        """Wrap by measured width: per character in Chinese, per word in
+        English."""
+        font = fonts.get(size)
+        zh = self.lang.code == 'zh'
+        out, line = [], ''
+        for w in (list(text) if zh else text.split(' ')):
+            trial = line + ('' if zh or not line else ' ') + w
+            if line and font.size(trial)[0] > width:
+                # closing punctuation never starts a line
+                if zh and w in '，。、；：？！）':
+                    line = trial
+                    continue
+                out.append(line)
+                line = w
+            else:
+                line = trial
+        out.append(line)
+        for ln in out[:lines]:
+            self.text(ln, size, color, (x, y))
+            y += int(size * lead)
+        return y
+
+    def paper(self, rect, color, radius=14, dy=0):
+        img = card(rect.w, rect.h, tuple(color), radius)
+        self.screen.blit(img, (rect.x - 12, rect.y - 12 + dy))
+
+    def button(self, rect, fn, label='', icon=None, selected=False,
+               color=None, ink=None, size=20, enabled=True, note=''):
+        """Immediate-mode paper button; registers itself for clicks."""
+        over = enabled and rect.collidepoint(self.mouse)
+        color = color or (255, 250, 238)
+        if not enabled:
+            color = mix(color, (160, 150, 150), .35)
+        if selected:
+            color = theme.AMBER
+            ink = (74, 48, 52)
+        dy = -3 if over else 0
+        self.paper(rect, color, min(16, rect.h // 3), dy)
+        ink = ink or (74, 48, 52)
+        if not enabled:
+            ink = mix(ink, color, .5)
+        x = rect.x + 14
+        if icon:
+            s = min(rect.h - 14, 34)
+            img = S.icon(icon, s)
+            if not enabled:
+                img = img.copy()
+                img.set_alpha(110)
+            if label:
+                self.screen.blit(img, (rect.x + 9,
+                                       rect.centery - s // 2 + dy))
+                x = rect.x + 9 + s + 8
+            else:
+                self.screen.blit(img, img.get_rect(
+                    center=(rect.centerx, rect.centery + dy)))
+        if label:
+            if icon:
+                self.fit_text(label, size, ink, (x, rect.centery + dy),
+                              rect.right - x - (34 if note else 8),
+                              'midleft')
+            else:
+                self.fit_text(label, size, ink,
+                              (rect.centerx, rect.centery + dy),
+                              rect.w - 16, 'center')
+        if note:
+            self.text(note, 14, mix(ink, color, .35),
+                      (rect.right - 11, rect.centery + dy), 'midright')
+        if enabled and fn:
+            self.hot.append((rect, fn))
+        return over
+
+    def stars(self, x, y, n, size=22, dark=False, total=3):
+        for i in range(total):
+            img = S.star(size, i < n, dark)
+            self.screen.blit(img, img.get_rect(
+                center=(int(x + (i - (total - 1) / 2.0) * size * 1.12),
+                        int(y))))
+
+    def heading(self, text, th, sub=''):
+        r = self.text(text, 40, th.ink, (64, 38))
+        if sub:
+            self.text(sub, 20, th.ink_dim, (r.right + 20, r.bottom - 8),
+                      'bottomleft')
+        self.button(pygame.Rect(W - 164, 38, 112, 46), self._escape,
+                    self._t('back'), 'prev')
+
+    def _escape(self):
+        self.on_key(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE,
+                                       mod=0))
+
+    # ------------------------------------------------------------- scenes
 
     def draw(self):
-        self.screen.fill(BG)
-        if self.scene == 'menu':
-            self.draw_menu()
-        elif self.scene == 'chapters':
-            self.draw_chapters()
-        elif self.scene == 'levels':
-            self.draw_levels()
-        elif self.scene == 'codex':
-            self.draw_codex()
-        elif self.scene == 'settings':
-            self.draw_settings()
-        elif self.scene == 'play':
-            self.draw_play()
+        self.hot = []
+        getattr(self, 'draw_' + self.scene)()
         if self.cheat_open:
             self.draw_cheat()
         if self.toast_t > 0:
             self.draw_toast()
+        self.curtain.draw(self.screen)
 
     def draw_toast(self):
-        f = fonts.get(20)
-        surf = f.render(self.toast, True, TEXT)
-        pad = 14
-        box = pygame.Rect(0, 0, surf.get_width() + pad * 2, surf.get_height() + pad)
-        box.centerx = W // 2
-        box.bottom = H - 40
-        pygame.draw.rect(self.screen, PANEL, box, border_radius=6)
-        pygame.draw.rect(self.screen, PANEL_EDGE, box, 1, border_radius=6)
-        self.screen.blit(surf, (box.x + pad, box.y + pad // 2))
+        font = fonts.get(21)
+        w = font.size(self.toast)[0] + 48
+        k = clamp(self.toast_t / 220.0)
+        r = pygame.Rect(0, 0, w, 48)
+        r.midbottom = (W // 2, int(H - 22 + (1 - k) * 90))
+        self.paper(r, (74, 48, 52), 16)
+        self.text(self.toast, 21, CREAM, r.center, 'center')
 
     def draw_menu(self):
-        ft = fonts.get(64, bold=True)
-        fs = fonts.get(20)
-        title = ft.render(self._t('title'), True, TEXT)
-        self.screen.blit(title, (W // 2 - title.get_width() // 2, 150))
-        sub = fs.render(self._t('subtitle'), True, TEXT_DIM)
-        self.screen.blit(sub, (W // 2 - sub.get_width() // 2, 228))
+        th = theme.MENU
+        sc = self.scenery()
+        sc.draw(self.screen)
+        self._menu_parade()
+        # the two title characters hang like lanterns and swing
+        for k, chs in enumerate('方寸'):
+            img = _title_card(chs, theme.RED if k == 0 else (186, 46, 52))
+            a = math.sin(self.time / 900.0 + k * 1.1) * 3.2
+            top = (W // 2 - 130 + k * 260, -6)
+            swung = pygame.transform.rotozoom(img, a, 1.0)
+            off = pygame.math.Vector2(0, img.get_height() / 2.0).rotate(-a)
+            self.screen.blit(swung, swung.get_rect(
+                center=(top[0] + off.x, top[1] + off.y)))
+        self.text(self._t('subtitle'), 24, th.ink, (W // 2, 344), 'center')
+        for i, k in enumerate(self.MENU):
+            label = self._t(k)
+            if k == 'start' and any(self.cleared(b) for b in self.levels):
+                label = self._t('continue')
+            r = pygame.Rect(W // 2 - 116, 388 + i * 61, 232, 50)
+            if i == self.menu_i:
+                r = r.move(int(math.sin(self.time / 240.0) * 3), 0)
+            self.button(r, lambda i=i: self.menu_pick(i), label,
+                        selected=i == self.menu_i, size=24)
+        done = sum(1 for b in self.levels if self.cleared(b))
+        self.text(self._t('cleared_pct', done, len(self.levels)), 19,
+                  th.ink, (30, 26))
 
-        fm = fonts.get(26)
-        keys = ['start', 'chapters', 'codex', 'settings', 'quit']
-        for i, k in enumerate(keys):
-            zh, en = self.lang.both(k)
-            wid = reserve(fm, zh, en)
-            sel = (i == self.menu_i)
-            txt = fm.render(self._t(k), True, TEXT if sel else TEXT_DIM)
-            x = W // 2 - wid // 2
-            y = 320 + i * 52
-            if sel:
-                bar = pygame.Rect(x - 26, y + 4, 8, txt.get_height() - 8)
-                pygame.draw.rect(self.screen, BOX_DONE, bar, border_radius=2)
-            self.screen.blit(txt, (x, y))
-
-        done = sum(1 for b in self.levels
-                   if self.save.rec(self.key_of(b)).get('cleared'))
-        fi = fonts.get(17)
-        info = fi.render(self._t('cleared_pct', done, len(self.levels)),
-                         True, TEXT_DIM)
-        self.screen.blit(info, (W // 2 - info.get_width() // 2, H - 70))
+    def _menu_parade(self):
+        """Pinwheels in the field, and a child who never gets tired of
+        pushing a box across the page."""
+        for x, y, s, v in ((150, 560, 120, 13), (262, 640, 84, 19),
+                           (1120, 600, 132, 15), (1010, 672, 78, 22)):
+            pygame.draw.line(self.screen, (150, 104, 84), (x, y),
+                             (x, y + s * 1.35), max(4, s // 18))
+            img = S.pinwheel(s, int(self.time / v) % S.SPIN_FRAMES)
+            self.screen.blit(img, img.get_rect(center=(x, y)))
+        t, span = 72, W + 420
+        beat = self.time / 330.0
+        n, u = divmod(beat, 1.0)
+        x = ((n + clamp(u * 1.6)) * 54.0) % span - 200
+        z = math.sin(math.pi * clamp(u * 1.6)) * 11
+        img = S.person(t, 'player', 'side', 'open',
+                       (1 if int(n) % 2 else -1) if z > 1 else 0)
+        self.screen.blit(img, img.get_rect(midbottom=(int(x),
+                                                      int(H - 12 - z))))
+        box = S.box(t, False, False)
+        self.screen.blit(box, box.get_rect(midbottom=(int(x) + 64, H - 12)))
 
     def draw_chapters(self):
-        fh = fonts.get(30, bold=True)
-        head = fh.render(self._t('chapters'), True, TEXT)
-        self.screen.blit(head, (60, 50))
-
-        fc = fonts.get(22)
-        fs = fonts.get(15)
+        th = theme.MENU
+        self.scenery().draw(self.screen)
+        self.heading(self._t('chapters'), th)
         for i, ch in enumerate(self.chapters):
-            col = i % 5
-            row = i // 5
-            x = 60 + col * 178
-            y = 130 + row * 190
-            box = pygame.Rect(x, y, 158, 160)
+            col, row = i % 6, i // 6
             open_ = self.unlocked(ch)
-            sel = (i == self.chapter_i)
-            pygame.draw.rect(self.screen, PANEL, box, border_radius=8)
-            pygame.draw.rect(self.screen,
-                             BOX_DONE if sel else PANEL_EDGE, box,
-                             2 if sel else 1, border_radius=8)
-            num = fc.render(self._t('chapter', ch), True,
-                            TEXT if open_ else TEXT_DIM)
-            self.screen.blit(num, (x + 16, y + 16))
+            tone = theme.of(ch)
+            sel = i == self.chapter_i
+            r = pygame.Rect(64 + col * 194, 130 + row * 310, 176, 280)
+            over = r.collidepoint(self.mouse)
+            dy = -5 if sel or over else 0
+            color = tone.wall if open_ else (172, 160, 158)
+            if sel:
+                self.paper(r.inflate(12, 12), theme.GOLD, 20, dy)
+            self.paper(r, color, 16, dy)
+            window = pygame.Rect(r.x + 28, r.y + 26 + dy, 120, 120)
+            _window(self.screen, window, tone.floor[0] if open_
+                    else (206, 196, 192), shade(color, -.25))
+            if open_:
+                self.rend.draw_sample(pygame.Rect(window.centerx - 38,
+                                                  window.y + 14, 76, 88),
+                                      EMBLEMS.get(ch, 'box'))
+            else:
+                img = S.icon('lock', 52)
+                self.screen.blit(img, img.get_rect(center=window.center))
+            self.text(self._t('chapter', ch), 16, shade(color, .62),
+                      (r.centerx, r.y + 166 + dy), 'center')
+            self.fit_text(self.lang.chapter(ch), 28, CREAM,
+                          (r.centerx, r.y + 194 + dy), 156, 'center')
             items = self.chapter_levels(ch)
             if open_:
-                got = self.cleared_in(ch)
-                pr = fs.render('%d / %d' % (got, len(items)), True, TEXT_DIM)
-                self.screen.blit(pr, (x + 16, y + 58))
-                barw = 126
-                pygame.draw.rect(self.screen, (60, 60, 66),
-                                 pygame.Rect(x + 16, y + 86, barw, 6),
-                                 border_radius=3)
-                if items:
-                    pygame.draw.rect(
-                        self.screen, BOX_DONE,
-                        pygame.Rect(x + 16, y + 86,
-                                    int(barw * got / float(len(items))), 6),
-                        border_radius=3)
-                stars = sum(self.save.rec(self.key_of(b)).get('stars', 0)
-                            for b in items)
-                st = fs.render('%d *' % stars, True, TEXT_DIM)
-                self.screen.blit(st, (x + 16, y + 108))
+                for k, b in enumerate(items):
+                    x = r.centerx + (k - (len(items) - 1) / 2.0) * 21
+                    n = self.save.rec(self.key_of(b)).get('stars', 0)
+                    done = self.cleared(b)
+                    pygame.draw.circle(self.screen, shade(color, -.3),
+                                       (int(x), r.y + 227 + dy), 8)
+                    if done:
+                        pygame.draw.circle(
+                            self.screen, theme.GOLD if n == 3 else CREAM,
+                            (int(x), r.y + 227 + dy), 6)
+                got = sum(self.save.rec(self.key_of(b)).get('stars', 0)
+                          for b in items)
+                img = S.star(20, True)
+                self.screen.blit(img, img.get_rect(
+                    center=(r.centerx - 26, r.y + 253 + dy)))
+                self.text('%d/%d' % (got, 3 * len(items)), 17, CREAM,
+                          (r.centerx - 11, r.y + 253 + dy), 'midleft')
             else:
-                lk = fs.render(self._t('locked'), True, TEXT_DIM)
-                self.screen.blit(lk, (x + 16, y + 58))
-
-        fi = fonts.get(16)
-        tip = fi.render(self._t('unlock_hint'), True, TEXT_DIM)
-        self.screen.blit(tip, (60, H - 46))
+                self.text(self._t('locked'), 17, CREAM,
+                          (r.centerx, r.y + 238 + dy), 'center')
+            self.hot.append((r, lambda i=i: self.pick_chapter(i)))
 
     def draw_levels(self):
         ch = self.chapters[self.chapter_i]
-        items = self.chapter_levels(ch)
-        fh = fonts.get(30, bold=True)
-        head = fh.render(self._t('chapter', ch), True, TEXT)
-        self.screen.blit(head, (60, 50))
-
-        fc = fonts.get(24, bold=True)
-        fn = fonts.get(16)
-        fs = fonts.get(14)
-        for i, b in enumerate(items):
-            col = i % 4
-            row = i // 4
-            x = 60 + col * 220
-            y = 130 + row * 200
-            box = pygame.Rect(x, y, 196, 172)
-            sel = (i == self.level_i)
+        th = theme.of(ch)
+        self.scenery(ch).draw(self.screen)
+        self.heading(self.lang.chapter(ch), th, self._t('chapter', ch))
+        for i, b in enumerate(self.chapter_levels(ch)):
+            col, row = i % 3, i // 3
+            r = pygame.Rect(76 + col * 386, 122 + row * 322, 356, 298)
+            sel = i == self.level_i
+            over = r.collidepoint(self.mouse)
+            dy = -5 if sel or over else 0
+            if sel:
+                self.paper(r.inflate(12, 12), theme.GOLD, 22, dy)
+            self.paper(r, (255, 250, 238), 18, dy)
+            pane = pygame.Rect(r.x + 14, r.y + 14 + dy, r.w - 28, 196)
+            pygame.draw.rect(self.screen, mix(th.sky, (255, 255, 255), .25)
+                             if not th.dark else th.hills[0], pane,
+                             border_radius=12)
             rec = self.save.rec(self.key_of(b))
-            pygame.draw.rect(self.screen, PANEL, box, border_radius=8)
-            pygame.draw.rect(self.screen, BOX_DONE if sel else PANEL_EDGE,
-                             box, 2 if sel else 1, border_radius=8)
-            idx = fc.render('%d-%d' % (b.chapter, b.index), True, TEXT)
-            self.screen.blit(idx, (x + 16, y + 14))
-            name = b.name if self.lang.code == 'zh' else (b.name or '')
-            if name:
-                nm = fn.render(name, True, TEXT_DIM)
-                self.screen.blit(nm, (x + 16, y + 50))
-            self._stars(self.screen, x + 26, y + 104, rec.get('stars', 0))
-            if rec.get('cleared'):
-                bs = fs.render('%s %d  /  %s %d' %
-                               (self._t('best'), rec.get('best', 0),
-                                self._t('par'), b.par), True, TEXT_DIM)
-            else:
-                bs = fs.render('%s %d' % (self._t('par'), b.par), True, TEXT_DIM)
-            self.screen.blit(bs, (x + 16, y + 132))
+            img = thumbnail(b, pane.w - 24, pane.h - 16)
+            self.screen.blit(img, img.get_rect(center=pane.center))
+            y = r.y + 222 + dy
+            tag = self.text('%d-%d' % (b.chapter, b.index), 18,
+                            th.side, (r.x + 22, y + 4))
+            self.fit_text(self.lang.level(b), 25, (74, 48, 52),
+                          (tag.right + 12, y), 170)
+            self.stars(r.right - 60, y + 15, rec.get('stars', 0), 26)
+            line = '%s %d' % (self._t('par'), b.par)
+            if 'best' in rec:
+                line += '    %s %d' % (self._t('best'), rec['best'])
+            self.text(line, 17, (150, 120, 114), (r.x + 22, y + 40))
+            self.hot.append((r, lambda b=b: self.open_level(b)))
 
     def draw_settings(self):
-        fh = fonts.get(30, bold=True)
-        self.screen.blit(fh.render(self._t('settings'), True, TEXT), (60, 50))
-        fm = fonts.get(22)
-        fi = fonts.get(16)
-        rows = [
-            ('lang', 'Enter', u'\u4e2d\u6587' if self.lang.code == 'zh' else 'English'),
-            ('deadlock_on', 'K', self._t('on') if self.save.data.get('deadlock', True) else self._t('off')),
-            ('anim_on', 'J', self._t('on') if self.save.data.get('anim', True) else self._t('off')),
-        ]
-        for i, (key, hot, val) in enumerate(rows):
-            y = 150 + i * 56
-            zh, en = self.lang.both(key)
-            self.screen.blit(fm.render(self._t(key), True, TEXT), (80, y))
-            self.screen.blit(fm.render(val, True, BOX_DONE), (80 + max(220, reserve(fm, zh, en) + 40), y))
-            self.screen.blit(fi.render('[%s]' % hot, True, TEXT_DIM), (W - 140, y + 4))
-        self.screen.blit(fi.render(self._t('keys'), True, TEXT_DIM), (80, H - 110))
-        self.screen.blit(fi.render(self._t('keys_item'), True, TEXT_DIM), (80, H - 82))
-        self.screen.blit(fi.render(self._t('cheat') + ':  Shift x2', True, TEXT_DIM), (80, H - 54))
+        th = theme.MENU
+        self.scenery().draw(self.screen)
+        self.heading(self._t('settings'), th)
+        data = self.save.data
+        full = bool(self.screen.get_flags() & pygame.FULLSCREEN)
+        values = (self._t('lang_name'),
+                  self._t('on' if data.get('deadlock', True) else 'off'),
+                  self._t('on' if data.get('anim', True) else 'off'),
+                  self._t('on' if full else 'off'))
+        for i, (k, v) in enumerate(zip(self.SETTINGS, values)):
+            r = pygame.Rect(W // 2 - 300, 142 + i * 84, 600, 64)
+            sel = i == self.settings_i
+            if sel:
+                self.paper(r.inflate(10, 10), theme.GOLD, 22)
+            self.paper(r, (255, 250, 238), 18)
+            self.text(self._t(k), 24, (74, 48, 52),
+                      (r.x + 28, r.centery), 'midleft')
+            self.text(v, 24, th.accent, (r.right - 28, r.centery),
+                      'midright')
+            self.hot.append((r, lambda i=i: self.toggle_setting(i)))
+        r = pygame.Rect(W // 2 - 380, 520, 760, 150)
+        self.paper(r, (255, 250, 238), 18)
+        for k, key in enumerate(('keys', 'keys_item', 'cheat_key')):
+            self.fit_text(self._t(key), 19, (110, 82, 80),
+                          (r.centerx, r.y + 36 + k * 39), r.w - 48, 'center')
+
+    def draw_codex(self):
+        th = theme.MENU
+        self.scenery().draw(self.screen)
+        title, rows = CODEX[self.codex_page]
+        self.heading(self._t('codex'), th)
+        # page tabs
+        x = 236
+        for i, (key, _) in enumerate(CODEX):
+            w = fonts.get(19).size(self._t(key))[0] + 34
+            self.button(pygame.Rect(x, 42, w, 42),
+                        lambda i=i: setattr(self, 'codex_page', i),
+                        self._t(key), selected=i == self.codex_page, size=19)
+            x += w + 10
+        y = 112
+        for kind, key in rows:
+            r = pygame.Rect(90, y, W - 180, 116)
+            self.paper(r, (255, 250, 238), 18)
+            self.rend.draw_sample(pygame.Rect(r.x + 28, r.y + 6, 76, 100),
+                                  kind)
+            self.text(self._t(key), 25, (74, 48, 52), (r.x + 134, r.y + 18))
+            self.paragraph(self._t(key + '_d'), 19, (120, 92, 88),
+                           r.x + 134, r.y + 55, r.w - 164, 2)
+            y += 128
+        if title == 'p_items':
+            self.paragraph(self._t('c_items_note'), 19, th.ink, 100, y + 8,
+                           W - 200, 2)
+
+    # --------------------------------------------------------------- play
 
     def draw_play(self):
-        board = self.board
-        area = pygame.Rect(30, 96, W - 300, H - 130)
-        self.rend.fit(board, area)
-        hint = {'cells': self.hint_cells} if self.hint_cells else None
-        self.rend.draw(board, self.state, hint=hint,
-                       dead_cells=self.dead_cells,
-                       show_dead=self.show_dead_cells)
-        self.draw_hud()
-        if self.demo_busy:
-            f = fonts.get(20, bold=True)
-            self.screen.blit(f.render(self._t('demo_solving'), True, BOX_DONE),
-                             (34, 62))
-        elif self.demo_mode:
-            self.draw_demo_hud()
+        board, st = self.board, self.state
+        th = theme.of(board.chapter)
+        self.scenery(board.chapter).draw(self.screen, sway=False)
+        self.rend.fit(board, self.stage_rect())
+        hover = None
+        if not (self.won or self.demo_mode or self.cheat_open):
+            hover = self.rend.cell_at(self.mouse)
+        self.rend.draw(board, st, hint=self.hint_cells,
+                       dead_cells=self.dead_cells if self.show_dead_cells
+                       else (), aims=self.aims(), hover=hover,
+                       trail=self._tape_cells())
+        # title ribbon
+        name = self.lang.level(board)
+        tag = '%d-%d' % (board.chapter, board.index)
+        w = fonts.get(26).size(name)[0] + fonts.get(20).size(tag)[0] + 56
+        r = pygame.Rect(28, 22, w, 46)
+        self.paper(r, th.wall, 14)
+        a = self.text(tag, 20, shade(th.wall, .6), (r.x + 18, r.centery + 1),
+                      'midleft')
+        self.text(name, 26, CREAM, (a.right + 14, r.centery), 'midleft')
+        if st.rec is not None:
+            self._draw_recording()
+        if self.demo_mode:
+            self.draw_demo(r.right + 24)
+        elif self.asking:
+            self.text(self._t('thinking'), 20, th.ink, (r.right + 24,
+                                                        r.centery), 'midleft')
+        if board.tip:
+            self.draw_tip()
+        self.draw_panel()
         if self.won:
             self.draw_win()
 
-    def draw_hud(self):
-        board = self.board
+    def _tape_cells(self):
+        """Where the echo is going to walk, as far as it can be foretold."""
         st = self.state
-        fh = fonts.get(24, bold=True)
-        fm = fonts.get(19)
-        fs = fonts.get(15)
+        if st.rec is not None or not st.equeue:
+            return ()
+        cell, out = st.echo, []
+        for d in st.equeue:
+            nxt = cell + self.board.deltas[d]
+            if nxt not in self.board.walls:
+                cell = nxt
+            out.append(cell)
+        return out
 
-        head = '%d-%d' % (board.chapter, board.index)
-        self.screen.blit(fh.render(head, True, TEXT), (34, 30))
-        if board.name:
-            self.screen.blit(fm.render(board.name, True, TEXT_DIM), (110, 36))
+    def _draw_recording(self):
+        """Red corners around the stage, like a viewfinder."""
+        if int(self.time / 480) % 3 == 2:
+            return
+        r = STAGE.inflate(-6, -6)
+        for sx, x in ((1, r.left), (-1, r.right)):
+            for sy, y in ((1, r.top), (-1, r.bottom)):
+                pygame.draw.line(self.screen, theme.RED, (x, y),
+                                 (x + sx * 46, y), 6)
+                pygame.draw.line(self.screen, theme.RED, (x, y),
+                                 (x, y + sy * 46), 6)
 
-        panel = pygame.Rect(W - 250, 96, 220, H - 130)
-        pygame.draw.rect(self.screen, PANEL, panel, border_radius=8)
-        pygame.draw.rect(self.screen, PANEL_EDGE, panel, 1, border_radius=8)
-        px, py = panel.x + 18, panel.y + 20
+    def draw_tip(self):
+        """What this level introduces: a picture, a name and one line."""
+        key = self.board.tip
+        r = pygame.Rect(40, H - 98, 948, 78)
+        self.paper(r, (255, 250, 238), 16)
+        self.rend.draw_sample(pygame.Rect(r.x + 18, r.y + 4, 54, 66),
+                              SAMPLE_OF.get(key, 'box'))
+        a = self.text(self._t(key), 23, (74, 48, 52),
+                      (r.x + 92, r.centery), 'midleft')
+        text = self._t(key + '_d')
+        width = r.right - a.right - 44
+        one = fonts.get(18).size(text)[0] <= width
+        self.paragraph(text, 18, (120, 92, 88), a.right + 22,
+                       r.centery - (11 if one else 23), width, 2)
 
-        zh, en = self.lang.both('moves')
-        lw = max(reserve(fm, zh, en),
-                 reserve(fm, *self.lang.both('par')),
-                 reserve(fm, *self.lang.both('best'))) + 16
-        rec = self.save.rec(self.key_of(board))
-        rows = [(self._t('moves'), str(self.moves)),
-                (self._t('par'), str(board.par)),
-                (self._t('best'), str(rec.get('best', '-')))]
-        for i, (k, v) in enumerate(rows):
-            self.screen.blit(fm.render(k, True, TEXT_DIM), (px, py + i * 30))
-            self.screen.blit(fm.render(v, True, TEXT), (px + lw, py + i * 30))
+    def draw_panel(self):
+        board, st = self.board, self.state
+        x, w = PANEL.x, PANEL.w
+        ink, dim = (74, 48, 52), (150, 120, 114)
 
-        py += 106
-        pull, bomb, anchor = st.items
-        if any(board.items0):
-            self.screen.blit(fm.render(self._t('items'), True, TEXT_DIM), (px, py))
-            py += 30
-            for i, (k, n, hot) in enumerate((('pull', pull, '1'),
-                                             ('bomb', bomb, '2'),
-                                             ('anchor', anchor, '3'))):
-                if board.items0[i] <= 0:
-                    continue
-                col = TEXT if n > 0 else (86, 86, 92)
-                sel = (self.pending_item == i)
-                label = '[%s] %s  x%d' % (hot, self._t(k), n)
-                self.screen.blit(fm.render(label, True,
-                                           BOX_DONE if sel else col), (px, py))
-                py += 28
-            py += 8
+        r = pygame.Rect(x, PANEL.y, w, 176)
+        self.paper(r, (255, 250, 238), 18)
+        self.text(self._t('moves'), 18, dim, (r.centerx, r.y + 24), 'center')
+        self.text(str(self.moves), 50, ink, (r.centerx, r.y + 62), 'center')
+        # the stars a finish right now would earn
+        self.stars(r.centerx, r.y + 109, self.stars_for(self.moves), 26)
+        best = self.save.rec(self.key_of(board)).get('best', '-')
+        self.text('%s %d' % (self._t('par'), board.par), 18, dim,
+                  (r.x + 24, r.y + 148), 'midleft')
+        self.text('%s %s' % (self._t('best'), best), 18, dim,
+                  (r.right - 24, r.y + 148), 'midright')
 
-        if st.rec is not None:
-            self.screen.blit(fm.render(self._t('echo_rec'), True, BOX_DONE),
-                             (px, py))
-            py += 26
-            left = board.echo_limit - len(st.rec)
-            self.screen.blit(fs.render(self._t('echo_left', left), True,
-                                       TEXT_DIM), (px, py))
-            py += 30
-        elif st.echo >= 0 and st.equeue:
-            self.screen.blit(fs.render(self._t('echo_left', len(st.equeue)),
-                                       True, TEXT_DIM), (px, py))
-            py += 30
+        y = r.bottom + 20
+        slots = [s for s in range(4)
+                 if board.items0[s] or s in board.loot.values()]
+        for s in slots:
+            n = st.items[s]
+            pinned = s == ANCHOR and st.anchor >= 0
+            self.button(pygame.Rect(x, y, w, 50),
+                        lambda s=s: self.use_item(s),
+                        '%s  x%d' % (self._t(ITEM_KEYS[s]), n),
+                        ITEM_KEYS[s], selected=self.pending_item == s
+                        or pinned, enabled=n > 0, note='%d' % (s + 1))
+            y += 60
+        if self.pending_item >= 0:
+            self.text(self._t('aim'), 17, self.board_theme().ink,
+                      (x + w // 2, y + 8), 'center')
+            y += 30
 
-        if self.hint_busy:
-            self.screen.blit(fs.render('...', True, TEXT_DIM), (px, py))
-            py += 24
+        if board.echo_pads and board.echo_limit:
+            y = self._draw_tape(x, y, w)
+
+        # bottom block: controls
+        half = (w - 12) // 2
+        by = PANEL.bottom - 114
+        grid = (('undo', 'Z', self.undo, bool(self.history)),
+                ('restart', 'R', self.restart, True),
+                ('hint', 'H', self.request_hint, not self.asking),
+                ('menu', 'Esc', self._escape, True))
+        for k, (name, key, fn, ok) in enumerate(grid):
+            self.button(pygame.Rect(x + (k % 2) * (half + 12),
+                                    by + (k // 2) * 62, half, 50),
+                        fn, self._t(name), name, size=18,
+                        enabled=ok and not self.demo_mode and not self.won)
+        note = ''
+        if self.cheat_used:
+            note = self._t('cheat_note')
+        elif self.hint_tier >= 3:
+            note = self._t('hint_none')
         elif self.hint_tier:
-            self.screen.blit(fs.render(self._t('hint') + ' %d' % self.hint_tier,
-                                       True, TEXT_DIM), (px, py))
-            py += 24
+            note = self._t('hint_max', self.hint_tier, 3 - self.hint_tier)
+        if note:
+            self.fit_text(note, 16, self.board_theme().ink,
+                          (x + w // 2, by - 26), w, 'center')
+        if self.is_dead_now and not self.won and board.chapter < 12 \
+                and self.save.data.get('deadlock', True):
+            r = pygame.Rect(x, by - 88, w, 42)
+            self.paper(r, (226, 214, 208), 14)
+            self.fit_text(self._t('deadlock'), 18, (128, 88, 86), r.center,
+                          w - 20, 'center')
 
-        if self.is_dead_now and self.save.data.get('deadlock', True) \
-                and board.chapter < 9:
-            r = pygame.Rect(panel.right - 46, panel.y + 16, 28, 28)
-            pygame.draw.circle(self.screen, (110, 110, 116), r.center, 13, 2)
-            self.screen.blit(fm.render('!', True, (150, 150, 156)),
-                             (r.centerx - 3, r.centery - 12))
-            self.screen.blit(fs.render(self._t('deadlock'), True, (128, 128, 134)),
-                             (panel.x + 18, panel.bottom - 40))
+    def _draw_tape(self, x, y, w):
+        """The recorder: one button and a strip of tape."""
+        board, st = self.board, self.state
+        on = st.rec is not None
+        ready = st.echo < 0 and st.player in board.echo_pads
+        self.button(pygame.Rect(x, y, w, 50), self.toggle_recording,
+                    self._t('rec_stop' if on else 'rec_start'),
+                    'stop' if on else 'rec', selected=on,
+                    enabled=on or ready, note='T')
+        y += 72
+        tape = st.rec if on else st.equeue
+        n = board.echo_limit
+        step = min(44, w // n)
+        for k in range(n):
+            cx = int(x + w / 2.0 + (k - (n - 1) / 2.0) * step)
+            r = pygame.Rect(0, 0, step - 7, 34)
+            r.center = (cx, y)
+            pygame.draw.rect(self.screen, mix(self.board_theme().sky,
+                                              (74, 48, 52), .22), r,
+                             border_radius=8)
+            if tape and k < len(tape):
+                img = _arrow(26, tape[k], theme.RED if on
+                             else (58, 132, 146))
+                self.screen.blit(img, img.get_rect(center=r.center))
+        return y + 36
 
-        fi = fonts.get(14)
-        self.screen.blit(fi.render(self._t('keys'), True, TEXT_DIM), (34, H - 28))
-
-    def draw_win(self):
-        t = min(1.0, self.win_t / 600.0)
-        overlay = pygame.Surface((W, H), pygame.SRCALPHA)
-        overlay.fill((16, 16, 18, int(150 * t)))
-        self.screen.blit(overlay, (0, 0))
-        fh = fonts.get(46, bold=True)
-        fm = fonts.get(20)
-        stars = self.stars_for(self.moves)
-        txt = fh.render(self._t('cleared'), True, TEXT)
-        self.screen.blit(txt, (W // 2 - txt.get_width() // 2, H // 2 - 110))
-        self._stars(self.screen, W // 2 - 46, H // 2 - 20, stars, 18)
-        info = fm.render('%s %d   %s %d' % (self._t('moves'), self.moves,
-                                            self._t('par'), self.board.par),
-                         True, TEXT_DIM)
-        self.screen.blit(info, (W // 2 - info.get_width() // 2, H // 2 + 30))
-        tip = fm.render('Enter: %s    R: %s    Esc: %s' %
-                        (self._t('next'), self._t('retry'), self._t('back')),
-                        True, TEXT_DIM)
-        self.screen.blit(tip, (W // 2 - tip.get_width() // 2, H // 2 + 80))
-
-    def draw_codex(self):
-        page = self.codex_page % len(CODEX)
-        zh, en, rows = CODEX[page]
-        fh = fonts.get(30, bold=True)
-        ft = fonts.get(20, bold=True)
-        fd = fonts.get(16)
-        fi = fonts.get(15)
-
-        self.screen.blit(fh.render(self._t('codex'), True, TEXT), (60, 44))
-        title = zh if self.lang.code == 'zh' else en
-        self.screen.blit(ft.render(title, True, BOX_DONE), (200, 52))
-
-        # page dots
-        for i in range(len(CODEX)):
-            c = BOX_DONE if i == page else (76, 76, 82)
-            pygame.draw.circle(self.screen, c, (W - 150 + i * 22, 60), 5)
-
-        y = 116
-        for kind, nkey, dkey in rows:
-            card = pygame.Rect(56, y, W - 112, 96)
-            pygame.draw.rect(self.screen, PANEL, card, border_radius=8)
-            pygame.draw.rect(self.screen, PANEL_EDGE, card, 1, border_radius=8)
-
-            cell = pygame.Rect(card.x + 22, card.y + 22, 52, 52)
-            pygame.draw.rect(self.screen, (248, 248, 245),
-                             cell.inflate(8, 8), border_radius=4)
-            self.rend.draw_sample(cell, kind)
-
-            self.screen.blit(ft.render(self._t(nkey), True, TEXT),
-                             (card.x + 100, card.y + 20))
-            desc = self._t(dkey)
-            # wrap by measured width, since the same line is much wider in
-            # English than in Chinese
-            avail = card.width - 130
-            words = list(desc) if self.lang.code == 'zh' else desc.split(' ')
-            joiner = '' if self.lang.code == 'zh' else ' '
-            line, lines = '', []
-            for w in words:
-                trial = (line + joiner + w) if line else w
-                if fd.size(trial)[0] > avail and line:
-                    lines.append(line)
-                    line = w
-                else:
-                    line = trial
-            if line:
-                lines.append(line)
-            for k, ln in enumerate(lines[:2]):
-                self.screen.blit(fd.render(ln, True, TEXT_DIM),
-                                 (card.x + 100, card.y + 50 + k * 21))
-            y += 106
-
-        if page == len(CODEX) - 1:
-            note = self._t('c_items_note')
-            self.screen.blit(fi.render(note, True, TEXT_DIM), (60, y + 4))
-
-        self.screen.blit(fi.render(self._t('codex_hint'), True, TEXT_DIM),
-                         (60, H - 34))
-
-    def draw_demo_hud(self):
-        fm = fonts.get(20, bold=True)
-        fs = fonts.get(15)
-        bar = pygame.Rect(30, 58, W - 300, 30)
+    def draw_demo(self, x):
         done = self.demo_total - len(self.autoplay or ())
         label = self._t('demo_running', done, self.demo_total)
         if self.demo_paused:
-            label += '   ' + self._t('demo_paused')
-        self.screen.blit(fm.render(label, True, BOX_DONE), (bar.x + 4, bar.y))
-        self.screen.blit(fs.render(self._t('speed', self.demo_speed), True,
-                                   TEXT_DIM), (bar.x + 250, bar.y + 4))
-        self.screen.blit(fs.render(self._t('demo_keys'), True, TEXT_DIM),
-                         (bar.x + 360, bar.y + 4))
+            label = self._t('demo_paused')
+        r = pygame.Rect(x, 22, 1000 - x, 46)
+        self.paper(r, (255, 250, 238), 14)
+        track = pygame.Rect(r.x + 8, r.bottom - 9, r.w - 16, 4)
+        pygame.draw.rect(self.screen, (226, 208, 188), track,
+                         border_radius=2)
         if self.demo_total:
-            track = pygame.Rect(bar.x + 4, bar.bottom + 2, bar.width - 8, 4)
-            pygame.draw.rect(self.screen, (60, 60, 66), track, border_radius=2)
-            fill = pygame.Rect(track.x, track.y,
-                               int(track.width * done / float(self.demo_total)),
-                               4)
-            pygame.draw.rect(self.screen, BOX_DONE, fill, border_radius=2)
+            track.w = int(track.w * done / float(self.demo_total))
+            pygame.draw.rect(self.screen, theme.AMBER, track, border_radius=2)
+        a = self.text(label, 19, (74, 48, 52), (r.x + 16, r.centery - 3),
+                      'midleft')
+        self.fit_text('%s   %s' % (self._t('speed', self.demo_speed),
+                                   self._t('demo_keys')), 16,
+                      (150, 120, 114), (r.right - 16, r.centery - 3),
+                      r.right - a.right - 34, 'midright')
+
+    def draw_win(self):
+        t = self.win_t - 420
+        if t < 0:
+            return
+        k = clamp(t / 260.0)
+        veil = pygame.Surface((W, H), pygame.SRCALPHA)
+        veil.fill((40, 22, 34, int(110 * k)))
+        self.screen.blit(veil, (0, 0))
+        stars = self.stars_for(self.moves)
+        r = pygame.Rect(0, 0, 520, 372)
+        r.center = (STAGE.centerx, int(H // 2 + (1 - pop(k)) * 260))
+        th = self.board_theme()
+        self.paper(r, th.wall, 26)
+        self.paper(r.inflate(-34, -34), (255, 250, 238), 18)
+        self.text(self._t('perfect' if stars == 3 else 'cleared'), 46,
+                  th.side, (r.centerx, r.y + 70), 'center')
+        for i in range(3):
+            u = clamp((t - 260 - i * 210) / 260.0)
+            img = S.star(78, False)
+            c = (r.centerx + (i - 1) * 92, r.y + 156 - (8 if i == 1 else 0))
+            self.screen.blit(img, img.get_rect(center=c))
+            if i < stars and u > 0:
+                img = S.star(78, True)
+                img = pygame.transform.rotozoom(
+                    img, (1 - ease_out(u)) * 60, 2.2 - 1.2 * pop(u))
+                self.screen.blit(img, img.get_rect(center=c))
+        line = '%s %d    %s %d' % (self._t('moves'), self.moves,
+                                   self._t('par'), self.board.par)
+        self.text(line, 22, (120, 92, 88), (r.centerx, r.y + 230), 'center')
+        if self.new_best:
+            self.text(self._t('new_best'), 19, th.accent,
+                      (r.centerx, r.y + 258), 'center')
+        if k >= 1:
+            y = r.bottom - 88
+            self.button(pygame.Rect(r.x + 36, y, 122, 48), self._escape,
+                        self._t('back'), 'prev', size=18)
+            self.button(pygame.Rect(r.x + 170, y, 122, 48), self.restart,
+                        self._t('retry'), 'restart', size=18)
+            self.button(pygame.Rect(r.x + 304, y, 180, 48), self.next_level,
+                        self._t('next'), 'next', selected=True, size=20)
+        self.rend.draw_scraps()
 
     def draw_cheat(self):
-        overlay = pygame.Surface((W, H), pygame.SRCALPHA)
-        overlay.fill((10, 10, 12, 190))
-        self.screen.blit(overlay, (0, 0))
-        box = pygame.Rect(0, 0, 460, 320)
-        box.center = (W // 2, H // 2)
-        pygame.draw.rect(self.screen, PANEL, box, border_radius=10)
-        pygame.draw.rect(self.screen, PANEL_EDGE, box, 1, border_radius=10)
-        fh = fonts.get(26, bold=True)
-        fm = fonts.get(20)
-        fi = fonts.get(14)
-        self.screen.blit(fh.render(self._t('cheat'), True, TEXT),
-                         (box.x + 28, box.y + 22))
-        keys = ['cheat_demo', 'cheat_skip', 'cheat_all', 'cheat_dead',
-                'cheat_close']
-        for i, k in enumerate(keys):
-            y = box.y + 78 + i * 40
-            sel = (i == self.cheat_i)
-            if sel:
-                pygame.draw.rect(self.screen, BOX_DONE,
-                                 pygame.Rect(box.x + 18, y + 4, 6, 20),
-                                 border_radius=2)
-            self.screen.blit(fm.render(self._t(k), True,
-                                       TEXT if sel else TEXT_DIM),
-                             (box.x + 36, y))
-        self.screen.blit(fi.render(self._t('cheat_note'), True, TEXT_DIM),
-                         (box.x + 28, box.bottom - 34))
+        self.hot = []                      # nothing underneath is clickable
+        veil = pygame.Surface((W, H), pygame.SRCALPHA)
+        veil.fill((40, 22, 34, 150))
+        self.screen.blit(veil, (0, 0))
+        r = pygame.Rect(0, 0, 440, 440)
+        r.center = (W // 2, H // 2)
+        self.paper(r, (255, 250, 238), 22)
+        self.hot.append((r, lambda: None))
+        self.text(self._t('cheat'), 30, (74, 48, 52), (r.centerx, r.y + 40),
+                  'center')
+        for i, k in enumerate(self.CHEATS):
+            ok = self.scene == 'play' or k in ('cheat_all', 'cheat_close')
+            self.button(pygame.Rect(r.x + 50, r.y + 76 + i * 61, r.w - 100,
+                                    48),
+                        lambda i=i: self.cheat_pick(i), self._t(k),
+                        selected=i == self.cheat_i, enabled=ok)
+        self.text(self._t('cheat_note'), 16, (150, 120, 114),
+                  (r.centerx, r.bottom - 32), 'center')
+
+
+# ----------------------------------------------------------- one-off sheets
+
+@S.cached
+def _title_card(ch, color):
+    """A lantern-shaped card with one character cut out of it."""
+    w, h = 220, 312
+    c = Canvas(w, h, ss=2, base=CREAM)
+    for x in (w * .34, w * .66):
+        c.line((150, 104, 84), (x, 0), (x, h * .2), 4)
+    c.rect(theme.GOLD, w * .26, h * .16, w * .48, h * .06, 6)
+    c.rect(color, w * .06, h * .20, w * .88, h * .68, 46)
+    c.rect(shade(color, .22), w * .06, h * .20, w * .88, h * .68, 46, 5)
+    c.rect(theme.GOLD, w * .26, h * .86, w * .48, h * .05, 6)
+    for k in range(7):
+        x = w * (.32 + .06 * k)
+        c.line(theme.GOLD, (x, h * .91), (x, h * (.965 if k % 2 else .99)), 4)
+    for sx in (.17, .83):
+        for sy in (.29, .79):
+            for q in range(4):
+                c.petal(shade(color, .3), w * sx, h * sy,
+                        math.pi / 4 + q * math.pi / 2, 17, 11)
+    sheet = textured(c.done())
+    glyph = fonts.get(150).render(ch, True, (255, 244, 214))
+    drop = fonts.get(150).render(ch, True, shade(color, -.4))
+    at = glyph.get_rect(center=(w // 2, int(h * .54)))
+    sheet.blit(drop, at.move(-3, -4))      # the hole's upper edge in shade
+    sheet.blit(glyph, at)
+    sheet = bordered(sheet, 3)
+    out = shadow(sheet, 6, 90, 14)
+    full = pygame.Surface((w + 28, h + 14), pygame.SRCALPHA)
+    full.fill((30, 16, 30, 0))
+    full.blit(out, (6, -8))
+    full.blit(sheet, (14, 0))
+    return full
+
+
+@S.cached
+def _arrow(s, d, color):
+    c = Canvas(s, s, base=color)
+    m = s / 2.0
+    a = (-math.pi / 2, math.pi / 2, math.pi, 0)[d]
+    ca, sa = math.cos(a), math.sin(a)
+    pts = [(.42, 0), (.02, -.36), (.02, -.14), (-.38, -.14), (-.38, .14),
+           (.02, .14), (.02, .36)]
+    c.poly(color, [(m + (x * ca - y * sa) * s, m + (x * sa + y * ca) * s)
+                   for x, y in pts])
+    return c.done()
+
+
+def _window(surf, rect, pane, frame):
+    """Octagonal window cut into a chapter card."""
+    img = _window_sheet(rect.w, rect.h, tuple(pane), tuple(frame))
+    surf.blit(img, rect)
+
+
+@S.cached
+def _window_sheet(w, h, pane, frame):
+    c = Canvas(w, h, ss=2, base=frame)
+
+    def octagon(i):
+        k = w * .28
+        return [(k, i), (w - k, i), (w - i, k), (w - i, h - k),
+                (w - k, h - i), (k, h - i), (i, h - k), (i, k)]
+    c.poly(frame, octagon(0))
+    c.poly(shade(pane, -.10), octagon(5))
+    c.poly(pane, [(x, y + 3) for x, y in octagon(8)])
+    return textured(c.done())

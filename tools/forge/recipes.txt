@@ -1,0 +1,1166 @@
+; FANGCUN level recipes -- silhouettes and ideas, input to tools/forge_levels.py
+;
+; Each recipe fixes the outline and the idea of a level.  The forge then
+; looks for the most interesting arrangement of the loose pieces:
+;   loose  pieces placed anywhere            pairs  pieces placed with their
+;   axis   x / y fold or r half turn                mirror image
+;   need   mechanics that must be essential  band   wanted optimal length
+;          (i ice, w wind, t tissue, d door, q portal, c colour, m twin,
+;           e echo, o pits, H S A X items)
+;
+; Numbers here name recipes.  In the shipped library the levels of a chapter
+; that carry no tip are re-ordered by measured difficulty.
+
+; level: 1-1
+; name: 卷轴
+; name_en: Scroll
+; band: 3-9
+; tip: c_box
+##       ##
+###########
+#@  $    .#
+###########
+##       ##
+
+; level: 1-2
+; name: 心
+; name_en: Heart
+; loose: $$@
+; pairs: .
+; band: 10-20
+ ###   ###
+##  ###  ##
+#         #
+##       ##
+ ##     ##
+  ##   ##
+   ## ##
+    ###
+
+; level: 1-3
+; name: 灯笼
+; name_en: Lantern
+; loose: $$$@.
+; pairs: .
+; band: 22-40
+   ###
+ ### ###
+##     ##
+#       #
+#   #   #
+#       #
+##     ##
+ ### ###
+   ###
+
+; level: 1-4
+; name: 窗花
+; name_en: Lattice
+; loose: $$$@.
+; pairs: .
+; band: 34-60
+#########
+#   #   #
+#       #
+#   #   #
+## ### ##
+#   #   #
+#       #
+#   #   #
+#########
+
+; level: 1-5
+; name: 蝴蝶
+; name_en: Butterfly
+; loose: $$$$@
+; pairs: ..
+; band: 45-85
+####   ####
+#  ## ##  #
+#   ###   #
+##       ##
+ ##     ##
+##       ##
+#   ###   #
+#  ## ##  #
+####   ####
+
+; level: 1-6
+; name: 双喜
+; name_en: Double Joy
+; loose: $$$$@
+; pairs: ..
+; band: 50-80
+###########
+#   # #   #
+# #     # #
+#   # #   #
+### ### ###
+#   # #   #
+# #     # #
+#   # #   #
+###########
+
+; level: 2-1
+; name: 第一块补丁
+; name_en: First Patch
+; loose: $$@.
+; need: o
+; band: 8-18
+; tip: c_pit
+ ###   ###
+## ##### ##
+#    o    #
+## ##### ##
+ ###   ###
+
+; level: 2-2
+; name: 石桥
+; name_en: Stone Bridge
+; loose: $$$@
+; pairs: .
+; need: o
+; band: 22-45
+ #######
+##     ##
+#       #
+##o###o##
+#       #
+##     ##
+ #######
+
+; level: 2-3
+; name: 葫芦
+; name_en: Gourd
+; loose: $$$@.
+; need: o
+; band: 25-50
+; tip: c_deep
+  #####
+ ##   ##
+ #     #
+ ##   ##
+  ##O##
+ ##   ##
+##     ##
+#       #
+##     ##
+ #######
+
+; level: 2-4
+; name: 铜钱
+; name_en: Copper Coin
+; loose: $$$@
+; pairs: .o
+; need: o
+; band: 30-60
+  #####
+ ##   ##
+##     ##
+#  ###  #
+#  ###  #
+#  ###  #
+##     ##
+ ##   ##
+  #####
+
+; level: 2-5
+; name: 莲蓬
+; name_en: Lotus Pod
+; loose: $$$$@.
+; pairs: .
+; need: o
+; band: 35-70
+  #######
+ ##     ##
+##  o o  ##
+#  o   o  #
+##  o o  ##
+ ##     ##
+  #######
+
+; level: 2-6
+; name: 渡
+; name_en: Crossing
+; loose: $$$$$@
+; pairs: .
+; need: o
+; band: 50-100
+###########
+#    #    #
+#         #
+#         #
+#o###O###o#
+#         #
+##       ##
+ #########
+
+; level: 3-1
+; name: 初雪
+; name_en: First Snow
+; loose: $@.
+; need: i
+; band: 6-14
+; tip: c_ice
+ #######
+##     ##
+#  ~~~  #
+#  ~~~  #
+#  ~~~  #
+##     ##
+ #######
+
+; level: 3-2
+; name: 雪花
+; name_en: Snowflake
+; loose: $$@
+; pairs: .
+; need: i
+; band: 18-36
+    ###
+ ####~####
+ #  ~~~  #
+ ## ~#~ ##
+##~~~~~~~##
+#~~# ~ #~~#
+##~~~~~~~##
+ ## ~#~ ##
+ #  ~~~  #
+ ####~####
+    ###
+
+; level: 3-3
+; name: 刹车
+; name_en: Brakes
+; loose: $$$@
+; pairs: .
+; need: i
+; band: 22-44
+###########
+#   ~~~   #
+#   ~~~   #
+## #~~~# ##
+#   ~~~   #
+#   ~~~   #
+###########
+
+; level: 3-4
+; name: 冰壶
+; name_en: Curling
+; loose: $$$@
+; axis: y
+; pairs: #
+; need: i
+; band: 28-55
+ ###########
+##  ~~~~~  ##
+#   ~~~~~ . #
+#   ~~~~~ . #
+#   ~~~~~ . #
+##  ~~~~~  ##
+ ###########
+
+; level: 3-5
+; name: 冰湖鱼
+; name_en: Fish Under Ice
+; loose: $$$@.
+; axis: y
+; pairs: .~~~
+; need: i
+; band: 34-70
+  #####
+ ##   ## ##
+##     ### #
+#           #
+##     ### #
+ ##   ## ##
+  #####
+
+; level: 3-6
+; name: 冰灯
+; name_en: Ice Lantern
+; loose: $$$$@.
+; pairs: .
+; need: io
+; band: 40-90
+   #####
+ ###   ###
+##  ~~~  ##
+#  ~~~~~  #
+##o#####o##
+#  ~~~~~  #
+##  ~~~  ##
+ ###   ###
+   #####
+
+; level: 4-1
+; name: 顺风
+; name_en: Tailwind
+; loose: $$@..
+; need: W
+; band: 8-20
+; tip: c_wind
+ #########
+##    >v##
+#  #  #v #
+#  #  #v #
+#  #  #  #
+##      ##
+ #########
+
+; level: 4-2
+; name: 风车
+; name_en: Pinwheel
+; loose: $$@
+; axis: r
+; pairs: .>^
+; need: w
+; band: 20-40
+######
+#    ######
+#         #
+##  #     #
+ #   #   #
+#     #  ##
+#         #
+######    #
+     ######
+
+; level: 4-3
+; name: 单行道
+; name_en: One Way
+; loose: $$$@.
+; pairs: .
+; need: w
+; band: 28-55
+#########
+#   #   #
+#   >   #
+#   #   #
+#v#####^#
+#   #   #
+#   <   #
+#   #   #
+#########
+
+; level: 4-4
+; name: 回廊
+; name_en: Merry-go-round
+; loose: $$$@
+; pairs: .
+; need: w
+; band: 30-60
+###########
+#         #
+# >>> >>v #
+# ^#####v #
+#  #####  #
+# ^#####v #
+# ^<< <<< #
+#         #
+###########
+
+; level: 4-5
+; name: 风筝
+; name_en: Kite
+; loose: $$$@.>
+; pairs: .^>
+; need: w
+; band: 34-70
+    ###
+   ## ##
+  ##   ##
+ ##     ##
+##   #   ##
+#         #
+##   #   ##
+ ##     ##
+  #######
+
+; level: 4-6
+; name: 龙卷
+; name_en: Twister
+; loose: $$$$@.
+; pairs: .
+; need: wo
+; band: 45-95
+###########
+#    #    #
+#  <   >  #
+## ##o## ##
+ #   ^   #
+ ##  ^  ##
+  ## ^ ##
+   #   #
+   #####
+
+; level: 5-1
+; name: 薄纸
+; name_en: Tissue
+; loose: $$@..
+; need: t
+; band: 10-24
+; tip: c_thin
+ #########
+##   #   ##
+#    t    #
+##   #   ##
+#    t    #
+##   #   ##
+ #########
+
+; level: 5-2
+; name: 折扇
+; name_en: Folding Fan
+; loose: $$@
+; pairs: .t
+; need: t
+; band: 20-40
+ #########
+##   t   ##
+#  t   t  #
+## #t t# ##
+ ##     ##
+  ##   ##
+   ## ##
+    ###
+
+; level: 5-3
+; name: 荷塘
+; name_en: Lily Pads
+; loose: $$$@.
+; pairs: .
+; need: t
+; band: 24-50
+#########
+#   t   #
+#  oto  #
+#ttt ttt#
+#  oto  #
+#   t   #
+#########
+
+; level: 5-4
+; name: 沙漏
+; name_en: Hourglass
+; loose: $$$@.
+; pairs: .t
+; need: t
+; band: 28-60
+#########
+#       #
+##     ##
+ ##   ##
+  ##t##
+ ## t ##
+##     ##
+#       #
+#########
+
+; level: 5-5
+; name: 蝉翼
+; name_en: Cicada Wings
+; loose: $$$$@
+; pairs: .t.
+; need: t
+; band: 36-75
+#####   #####
+#   #####   #
+#  tt   tt  #
+##  t # t  ##
+ ##  t t  ##
+  ##     ##
+   ##   ##
+    #####
+
+; level: 5-6
+; name: 破茧
+; name_en: Cocoon
+; loose: $$$@
+; pairs: .t
+; need: t
+; band: 45-95
+  #######
+ ##     ##
+##  ###  ##
+#  t   t  #
+#  #   #  #
+#  t   t  #
+##  ###  ##
+ ##     ##
+  #######
+
+; level: 6-1
+; name: 应门
+; name_en: Knock Knock
+; loose: $$@.
+; need: d
+; band: 10-24
+; tip: c_plate
+ ###   ###
+## ##### ##
+#    |    #
+#  p # p  #
+## ##### ##
+ ###   ###
+
+; level: 6-2
+; name: 钥匙孔
+; name_en: Keyhole
+; loose: $$$@.p
+; need: d
+; band: 24-48
+  #####
+ ##   ##
+##     ##
+#       #
+##     ##
+ ###|###
+  #   #
+ ##   ##
+ #  .  #
+ #######
+
+; level: 6-3
+; name: 四合院
+; name_en: Courtyard
+; loose: $$$@
+; pairs: .p
+; need: d
+; band: 30-60
+###########
+#   ###   #
+#   | |   #
+#   ###   #
+##|#   #|##
+#         #
+#    #    #
+#         #
+###########
+
+; level: 6-4
+; name: 城楼
+; name_en: Gatehouse
+; loose: $$$$@p
+; pairs: .
+; need: d
+; band: 36-70
+# ### ### #
+###########
+#    #    #
+#         #
+##|## ##|##
+#    #    #
+#         #
+#    #    #
+###########
+
+; level: 6-5
+; name: 滑轨门
+; name_en: Sliding Door
+; loose: $$$@p.
+; pairs: .
+; need: di
+; band: 36-75
+###########
+#   ~~~   #
+#   ~~~   #
+###|###|###
+#   ~~~   #
+#   ~~~   #
+##  ~~~  ##
+ #########
+
+; level: 6-6
+; name: 宫灯
+; name_en: Palace Lamp
+; loose: $$$$@p
+; pairs: .
+; need: do
+; band: 50-100
+   #####
+ ###   ###
+##       ##
+#   ###   #
+##|#   #|##
+#    o    #
+##  ###  ##
+ #       #
+ ###   ###
+   #####
+
+; level: 7-1
+; name: 纸筒
+; name_en: Paper Tube
+; loose: $@.12
+; need: q
+; band: 6-18
+; tip: c_portal
+#####   #####
+#   #   #   #
+#   #   #   #
+#   #   #   #
+#####   #####
+
+; level: 7-2
+; name: 双生岛
+; name_en: Twin Isles
+; loose: $$@12
+; pairs: .
+; need: q
+; band: 20-42
+ ####   ####
+##  ## ##  ##
+#    # #    #
+#    # #    #
+#    # #    #
+##  ## ##  ##
+ ####   ####
+
+; level: 7-3
+; name: 月洞门
+; name_en: Moon Gate
+; loose: $$$@.
+; pairs: .
+; need: q
+; band: 28-56
+  #######
+ ##     ##
+##   1   ##
+#         #
+###########
+#         #
+##   2   ##
+ ##     ##
+  #######
+
+; level: 7-4
+; name: 三进宫
+; name_en: Three Halls
+; loose: $$$@
+; pairs: .
+; need: q
+; band: 34-70
+#############
+#   #   #   #
+#   # 1 #   #
+# 1 #   # 2 #
+#   # 2 #   #
+#   #   #   #
+#############
+
+; level: 7-5
+; name: 滑入虚空
+; name_en: Into the Void
+; loose: $$$@12
+; pairs: .
+; need: qi
+; band: 34-75
+ #########
+##  ~~~  ##
+#   ~~~   #
+#   ~~~   #
+#####~#####
+#   ~~~   #
+#   ~~~   #
+##  ~~~  ##
+ #########
+
+; level: 7-6
+; name: 迷楼
+; name_en: Labyrinth Tower
+; loose: $$$$@1122
+; pairs: .
+; need: q
+; band: 45-95
+  #######
+ ##     ##
+##       ##
+#### # ####
+#   # #   #
+#   # #   #
+### ### ###
+#         #
+#         #
+###########
+
+; level: 8-1
+; name: 红与青
+; name_en: Red and Teal
+; loose: $r@.R
+; pairs: 
+; need: c
+; band: 14-32
+; tip: c_red
+ #######
+##     ##
+#   #   #
+#  ###  #
+#   #   #
+##     ##
+ #######
+
+; level: 8-2
+; name: 对调
+; name_en: Trade Places
+; loose: @
+; pairs: #
+; need: c
+; band: 24-60
+ #########
+##       ##
+#         #
+#  %   !  #
+#         #
+##       ##
+ #########
+
+; level: 8-3
+; name: 鸳鸯
+; name_en: Mandarin Ducks
+; loose: $$rr@
+; pairs: #
+; need: c
+; band: 34-70
+  ### ###
+ ##  #  ##
+##       ##
+#  .   R  #
+#  .   R  #
+##       ##
+ ##     ##
+  #######
+
+; level: 8-4
+; name: 太极
+; name_en: Taiji
+; loose: $$r@.
+; axis: r
+; pairs: ##
+; need: c
+; band: 40-85
+  #######
+ ##     ##
+##   #   ##
+#   #  .  #
+#   # #   #
+#  R  #   #
+##   #   ##
+ ##     ##
+  #######
+
+; level: 8-5
+; name: 棋盘
+; name_en: Checkerboard
+; loose: $$rr@
+; pairs: #
+; need: c
+; band: 45-95
+#########
+#   #   #
+#  . R  #
+## R . ##
+#   #   #
+#       #
+#########
+
+; level: 8-6
+; name: 花开两朵
+; name_en: Two Blossoms
+; loose: $$$rr@
+; need: co
+; band: 50-110
+ ###   ###
+## ##### ##
+#  R   .  #
+# R     . #
+#    o    #
+###     ###
+  ##   ##
+   #   #
+   #####
+
+; level: 9-1
+; name: 红线
+; name_en: Red Thread
+; loose: $$@H
+; pairs: .
+; need: H
+; band: 12-28
+; tip: c_pull
+ #######
+##     ##
+#   #   #
+#  # #  #
+#   #   #
+##     ##
+ #######
+
+; level: 9-2
+; name: 剪刀
+; name_en: Scissors
+; loose: $$@S.
+; pairs: 
+; need: S
+; band: 16-36
+; tip: c_bomb
+#########
+#   #   #
+#   #   #
+#   #   #
+###   ###
+#   #   #
+# . #   #
+#   #   #
+#########
+
+; level: 9-3
+; name: 换位符
+; name_en: Trading Faces
+; loose: $$@X.
+; pairs: o
+; need: X
+; band: 14-34
+; tip: c_swap
+ ####   ####
+##  #####  ##
+#   o   o   #
+#   o   o   #
+#   o   o   #
+##  #####  ##
+ ####   ####
+
+; level: 9-4
+; name: 图钉
+; name_en: Pushpin
+; loose: $$@A..
+; pairs: 
+; need: A
+; band: 14-40
+; tip: c_anchor
+ #########
+##   #   ##
+#    #    #
+#    t    #
+#    #    #
+##   #   ##
+ #########
+
+; level: 9-5
+; name: 针线盒
+; name_en: Sewing Box
+; loose: $$$@HS
+; pairs: .
+; need: HS
+; band: 26-60
+###########
+#    #    #
+#    #    #
+##  ###  ##
+#    #    #
+#    #    #
+#         #
+###########
+
+; level: 9-6
+; name: 百宝箱
+; name_en: Treasure Chest
+; loose: $$$@SX.
+; pairs: .
+; need: SX
+; band: 30-80
+ #########
+##   #   ##
+#    #    #
+####   ####
+#    #    #
+#    #    #
+#         #
+###########
+
+; level: 10-1
+; name: 照镜子
+; name_en: Looking Glass
+; loose: @M$$
+; pairs: .
+; need: m
+; band: 6-18
+; tip: c_twin
+ ####   ####
+##  ## ##  ##
+#    # #    #
+#    # #    #
+##  ## ##  ##
+ ####   ####
+
+; level: 10-2
+; name: 剪影
+; name_en: Silhouettes
+; loose: @M$$##
+; pairs: .
+; need: m
+; band: 16-36
+###### ######
+#    # #    #
+#    # #    #
+#    # #    #
+#    # #    #
+###### ######
+
+; level: 10-3
+; name: 纸娃娃
+; name_en: Paper Dolls
+; loose: @M$$$.#
+; pairs: .
+; need: m
+; band: 22-48
+ ###     ###
+## ##   ## ##
+#   #####   #
+#           #
+###  ###  ###
+#           #
+#   #####   #
+#####   #####
+
+; level: 10-4
+; name: 隔墙开门
+; name_en: Open It For Me
+; loose: @M$$p
+; pairs: .
+; need: md
+; band: 24-55
+#############
+#     #     #
+#     #     #
+###|##### ###
+#     #   | #
+#     #     #
+#############
+
+; level: 10-5
+; name: 蝶影
+; name_en: Moth and Shadow
+; loose: @M$$$t.
+; pairs: .t
+; need: mt
+; band: 28-65
+####     ####
+#  ### ###  #
+#    ###    #
+##   # #   ##
+ ##  # #  ##
+##   # #   ##
+#    ###    #
+#  ### ###  #
+####     ####
+
+; level: 10-6
+; name: 重逢
+; name_en: Reunion
+; loose: @M$$$#
+; pairs: .
+; need: mw
+; band: 35-85
+#############
+#     #     #
+#  #  #  #  #
+#           #
+###v##^##v###
+#           #
+#     #     #
+#     #     #
+#############
+
+; level: 11-1
+; name: 回响
+; name_en: Echo
+; loose: $@E.
+; echo: 3
+; need: ed
+; band: 10-26
+; tip: c_pad
+ #########
+##   #   ##
+#    |    #
+#  p #    #
+##   #   ##
+ #########
+
+; level: 11-2
+; name: 山谷
+; name_en: Valley
+; loose: $$@Ep
+; pairs: .
+; echo: 3
+; need: ed
+; band: 18-42
+###     ###
+# ## # ## #
+#  #####  #
+#    |    #
+##   #   ##
+ ##  #  ##
+  #######
+
+; level: 11-3
+; name: 昨日之我
+; name_en: Yesterday's Me
+; loose: $$@Ep
+; echo: 3
+; pairs: .
+; need: ed
+; band: 24-55
+###########
+#    #    #
+#    |    #
+#    #    #
+#|#######|#
+#         #
+#    #    #
+###########
+
+; level: 11-4
+; name: 空谷足音
+; name_en: Footfalls
+; loose: $$@Ep.
+; echo: 4
+; pairs: 
+; need: edi
+; band: 24-60
+ #########
+##  ~~~  ##
+#   ~~~   #
+#   ~~~   #
+#####|#####
+#         #
+##       ##
+ #########
+
+; level: 11-5
+; name: 一唱一和
+; name_en: Call and Response
+; loose: $$@Ep.12
+; echo: 3
+; need: eq
+; band: 24-60
+ #########
+##   #   ##
+#    #    #
+#    |    #
+#    #    #
+##   #   ##
+ #########
+
+; level: 11-6
+; name: 余音绕梁
+; name_en: Lingering Note
+; loose: $$$@Ept
+; echo: 4
+; pairs: .t
+; need: et
+; band: 30-75
+   #####
+ ###   ###
+##       ##
+#    #    #
+###|###|###
+#         #
+##       ##
+ #########
+
+; level: 12-1
+; name: 鱼跃
+; name_en: Leaping Fish
+; loose: $$$$@
+; axis: y
+; pairs: .
+; need: wo
+; band: 45-95
+  #######
+ ##     ##  ##
+##  ^    ###  #
+#   #   o  > .#
+##  v    ###  #
+ ##     ##  ##
+  #######
+
+; level: 12-2
+; name: 冰火两重天
+; name_en: Ice and Fire
+; loose: $$rr@
+; need: ic
+; band: 45-100
+###########
+#   ~~~   #
+#   ~~~   #
+#.. ~#~ RR#
+#   ~~~   #
+#   ~~~   #
+###########
+
+; level: 12-3
+; name: 镜中奇遇
+; name_en: Through the Mirror
+; loose: @Mr$$.
+; pairs: #
+; need: mc
+; band: 40-90
+ #####   #####
+##   ## ##   ##
+#     # #     #
+#  .  # #  R  #
+#     # #     #
+#     # #     #
+##   ## ##   ##
+ #####   #####
+
+; level: 12-4
+; name: 借道
+; name_en: Detour in Time
+; loose: $$$@Ep.12
+; echo: 3
+; need: edq
+; band: 34-80
+###########
+#    #    #
+#    |    #
+#    #    #
+###########
+#         #
+#         #
+###########
+
+; level: 12-5
+; name: 巧匠
+; name_en: The Artisan
+; loose: $$$@XHt
+; pairs: .t
+; need: XHt
+; band: 34-85
+   #####
+ ###   ###
+##       ##
+#   ttt   #
+#o#######o#
+#         #
+##       ##
+ ###   ###
+   #####
+
+; level: 12-6
+; name: 方寸
+; name_en: Fangcun
+; loose: $$rr@
+; pairs: #
+; need: cdw
+; band: 60-140
+#############
+#     #     #
+#  R  |  .  #
+#     #     #
+##v#######^##
+#     #     #
+#  .  p  R  #
+#     #     #
+#############

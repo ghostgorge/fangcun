@@ -1,175 +1,170 @@
 # -*- coding: utf-8 -*-
 """
-Deadlock detection.
+Deadlock detection and push-distance tables.
 
-Ordered cheapest-first.  Every detector must be SOUND: it may only report
-"dead" when the position is genuinely unsolvable.  A false positive makes
-the solver miss real solutions, which silently corrupts every par value
-and every difficulty metric downstream.
+Every detector must be SOUND: it may only report "dead" when the position is
+genuinely unsolvable.  A false positive makes the solver miss real solutions,
+which silently corrupts every par value downstream -- and shows the player a
+"this position is lost" mark on a position that is not.
 
-Because of that, detectors switch themselves off whenever a mechanic makes
-their reasoning unsafe:
+Version 1 got this wrong twice.  It condemned any box touching a wall whose
+row held no goal (a one-cell stub is a wall too, and a box walks past it),
+and it condemned surplus boxes for sitting in a corner (a box nobody needs
+may sit wherever it likes).  Both are gone; everything below is phrased as a
+COUNT of boxes that can still be useful, so spare boxes cost nothing.
 
-    pull item   -> boxes can be dragged out of corners      -> all off
-    bomb item   -> topology can change                      -> all off
-    ice         -> a box may slide *through* a "dead" cell   -> table off
-    portals     -> non-local topology                        -> table off
-    doors       -> topology changes as plates toggle         -> table off
-
-Corner and freeze detection stay valid under ice and portals: a box wedged
-between two orthogonal walls cannot be pushed by anything, on any surface.
+The tables are built on a graph of cells a box might travel between that is
+deliberately generous -- doors count as open, pits as filled, portals as
+free, and ice as somewhere a box may stop or not.  Generous means a "no" is
+a real no.
 """
 
-from ..core.board import UP, DOWN, LEFT, RIGHT
+from ..core.board import (UP, DOWN, LEFT, RIGHT, DIRS, PULL, BOMB, SWAP,
+                          opposite)
+
+INF = float('inf')
 
 
 class DeadlockTable(object):
     """Per-board precomputed deadlock knowledge."""
 
-    __slots__ = ('board', 'dead_cells', 'use_table', 'use_corner',
-                 'use_wall', 'goal_rows', 'goal_cols')
-
     def __init__(self, board):
         self.board = board
-        items = board.items0
-        has_pull = items[0] > 0
-        has_bomb = items[1] > 0
-        exotic = bool(board.ice) or bool(board.portals) or bool(board.doors)
+        self.plain_goals = board.goals - board.red_goals
+        self.dist = {}                     # blasted walls -> goal -> table
+        self._dead = {}
+        self.dead_cells = self._compute_dead_cells()
 
-        self.use_corner = not (has_pull or has_bomb)
-        # Wall deadlock argues 'this row has no goal, so the box is doomed'.
-        # A portal lets a box leave its row entirely and ice can carry it
-        # past the wall run, so the argument only holds on plain boards.
-        self.use_wall = self.use_corner and not exotic
-        self.use_table = self.use_corner and not exotic
+    # ---------------------------------------------------------------- tables
 
-        self.dead_cells = frozenset()
-        if self.use_table:
-            self.dead_cells = self._compute_dead_cells()
+    def push_tables(self, blasted=frozenset()):
+        """goal -> {cell: least pushes to bring a box from cell to goal}."""
+        got = self.dist.get(blasted)
+        if got is None:
+            got = dict((g, self._push_distances(g, blasted))
+                       for g in self.board.goals)
+            self.dist[blasted] = got
+        return got
 
-        # rows/cols that contain at least one goal or pit (for wall deadlock)
-        self.goal_rows = set()
-        self.goal_cols = set()
-        targets = set(board.goals) | set(board.pits) | set(board.deep)
-        for t in targets:
-            x, y = board.xy(t)
-            self.goal_rows.add(y)
-            self.goal_cols.add(x)
+    def _edges_into(self, cell, solid):
+        """(previous cell, cost) pairs: one box step that can end here.
 
-    # ---------------------------------------------------------------- table
+        A box gliding on ice or carried by a pinwheel moves on without being
+        pushed again, so those steps are free.
+        """
+        b = self.board
+        landings = [cell]
+        partner = b.portals.get(cell)
+        if partner is not None:
+            landings.append(partner)       # came out of the other mouth
+        for land in landings:
+            for d in DIRS:
+                if b.wind.get(land) == opposite(d):
+                    continue
+                prev = land - b.deltas[d]
+                if prev in solid:
+                    continue
+                carried = b.wind.get(prev) == d
+                if not carried and prev - b.deltas[d] in solid:
+                    continue               # nowhere for the pusher to stand
+                yield prev, 0 if carried or prev in b.ice else 1
+
+    def _push_distances(self, target, blasted):
+        solid = self.board.walls - blasted
+        dist = {target: 0}
+        layer = [target]
+        cost = 0
+        while layer:
+            later = []
+            while layer:                   # exhaust free steps first
+                cell = layer.pop()
+                if dist[cell] < cost:
+                    continue
+                for prev, c in self._edges_into(cell, solid):
+                    if cost + c < dist.get(prev, INF):
+                        dist[prev] = cost + c
+                        (later if c else layer).append(prev)
+            layer = later
+            cost += 1
+        return dist
 
     def _compute_dead_cells(self):
-        """Reverse BFS: which cells can a box ever be pushed *from* to reach
-        a goal (or a pit)?  Everything else is a dead cell."""
+        """Cells where no box can ever do any good again: it reaches neither
+        a goal nor a hole.  Shown by the debug overlay."""
         b = self.board
-        walls = b.walls
-        live = set(b.goals) | set(b.pits) | set(b.deep)
+        if any(b.items0) or b.loot:
+            return frozenset()
+        live = set(b.goals) | b.pits | b.deep | b.thin
         queue = list(live)
-
         while queue:
-            cell = queue.pop()
-            for d in (UP, DOWN, LEFT, RIGHT):
-                delta = b.deltas[d]
-                prev = cell - delta          # where the box stood before
-                pusher = prev - delta        # where the player must stand
-                if prev in walls or pusher in walls:
-                    continue
-                if prev in live:
-                    continue
-                live.add(prev)
-                queue.append(prev)
-
-        dead = set()
-        for cell in self.board.floor_cells:
-            if cell not in live:
-                dead.add(cell)
-        return frozenset(dead)
+            for prev, _ in self._edges_into(queue.pop(), b.walls):
+                if prev not in live:
+                    live.add(prev)
+                    queue.append(prev)
+        return b.floor_cells - live
 
     # --------------------------------------------------------------- checks
 
-    def _corner_dead(self, st, box):
-        b = self.board
-        if box in b.goals:
-            return False
-        if box in st.pits:
-            return False
-        up = b.is_wall(box + b.deltas[UP], st)
-        down = b.is_wall(box + b.deltas[DOWN], st)
-        left = b.is_wall(box + b.deltas[LEFT], st)
-        right = b.is_wall(box + b.deltas[RIGHT], st)
-        return (up or down) and (left or right)
-
-    def _wall_dead(self, st, box):
-        """Box pinned flat against a long wall with no goal on that line."""
-        b = self.board
-        if box in b.goals or box in st.pits:
-            return False
-        x, y = b.xy(box)
-        if b.is_wall(box + b.deltas[UP], st) or b.is_wall(box + b.deltas[DOWN], st):
-            if y not in self.goal_rows:
-                return True
-        if b.is_wall(box + b.deltas[LEFT], st) or b.is_wall(box + b.deltas[RIGHT], st):
-            if x not in self.goal_cols:
-                return True
-        return False
+    def _movable_only_by_pushing(self, st):
+        """False while an item in hand, or still on the floor, could move a
+        box or a wall in some other way."""
+        for slot in (PULL, BOMB, SWAP):
+            if st.items[slot] > 0:
+                return False
+        for cell in st.loot:
+            if self.board.loot[cell] in (PULL, BOMB, SWAP):
+                return False
+        return True
 
     def _frozen(self, st, box, boxes, seen):
         """A box is frozen if it cannot move on either axis, counting other
         frozen boxes as walls.  Recursion guarded by ``seen``."""
         b = self.board
-        if box in seen:
-            return True
         seen = seen | {box}
 
         def solid(cell):
             if b.is_wall(cell, st):
                 return True
-            if cell in boxes:
-                return self._frozen(st, cell, boxes, seen)
-            return False
+            if cell in seen:
+                return True
+            return cell in boxes and self._frozen(st, cell, boxes, seen)
 
-        v_block = solid(box + b.deltas[UP]) or solid(box + b.deltas[DOWN])
-        h_block = solid(box + b.deltas[LEFT]) or solid(box + b.deltas[RIGHT])
-        return v_block and h_block
+        return ((solid(box + b.deltas[UP]) or solid(box + b.deltas[DOWN]))
+                and (solid(box + b.deltas[LEFT])
+                     or solid(box + b.deltas[RIGHT])))
+
+    def _short_of_boxes(self, st, goals, boxes, frozen_check, tables):
+        """Not enough boxes of this colour can still reach a goal."""
+        if len(boxes) < len(goals):
+            return True
+        if tables is None:
+            return False
+        spare = len(boxes) - len(goals)
+        for box in boxes:
+            if box in goals:
+                continue
+            useful = any(box in tables[g] for g in goals)
+            if useful and frozen_check:
+                useful = not self._frozen(st, box, st.boxes, frozenset())
+            if not useful:
+                spare -= 1
+                if spare < 0:
+                    return True
+        return False
 
     def is_dead(self, st):
-        """Top-level test.  True means: this position can never be won."""
-        b = self.board
-
-        # -- resource deadlock (pit mechanic) --------------------------------
-        # every remaining goal needs a box, and pits already ate some
-        n_goals = 0
-        for g in b.goals:
-            if g not in st.boxes:
-                n_goals += 1
-        free_boxes = 0
-        for box in st.boxes:
-            if box not in b.goals:
-                free_boxes += 1
-        if free_boxes < n_goals:
-            return True
-
-        if not self.use_corner:
-            return False
-
-        boxes = st.boxes
-        for box in boxes:
-            if box in b.goals:
-                continue
-            if self.use_table and box in self.dead_cells:
-                return True
-            if self._corner_dead(st, box):
-                return True
-            if self.use_wall and self._wall_dead(st, box):
-                return True
-
-        # freeze groups: only meaningful when a non-goal box is involved
-        for box in boxes:
-            if box in b.goals:
-                continue
-            if self._frozen(st, box, boxes, frozenset()):
-                return True
-        return False
+        """True means: this position can never be won."""
+        by_push = self._movable_only_by_pushing(st)
+        key = (st.boxes, st.red, st.blasted, by_push)
+        got = self._dead.get(key)
+        if got is None:
+            tables = self.push_tables(st.blasted) if by_push else None
+            got = (self._short_of_boxes(st, self.plain_goals,
+                                        st.boxes - st.red, by_push, tables)
+                   or self._short_of_boxes(st, self.board.red_goals,
+                                           st.red, by_push, tables))
+            self._dead[key] = got
+        return got
 
 
 def dead_cell_set(board):

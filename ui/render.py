@@ -1,409 +1,1134 @@
 # -*- coding: utf-8 -*-
 """
-Board rendering.
+The stage: a level as a layered paper cut-out standing on the table.
 
-Palette rule from the design doc: everything is low-saturation EXCEPT a box
-sitting on its goal, which is warm orange.  That single exception is what
-lets the player read their progress from across the room without counting
-anything.
+What is static (paper rims, floor, walls) is composed once per level into a
+base sheet plus one strip per wall row.  Everything that stands up is then
+painted row by row from back to front, so people and boxes pass correctly
+behind and in front of walls without any 3D machinery.
 
-Animation timings are deliberate and small.  80ms per step is long enough
-to see which box moved and short enough that nobody waits on it; a puzzle
-game that makes you watch animations is a puzzle game you close.  Ice
-slides run 40ms per cell so a long glide still reads as one motion.
+Motion comes from the rule engine's own trace (see core/rules.py): the
+renderer is told which cells a piece crossed and never guesses.  Animation
+only ever trails the game state.  Input is never blocked on it -- a new turn
+simply starts from wherever the pieces are on screen at that moment.
 """
 
 import math
+import random
 
 import pygame
 
-# ------------------------------------------------------------------ palette
+from ..core.board import DIRS, UP, DOWN, LEFT, RIGHT
+from . import sprites as S
+from . import theme
+from .paper import (Canvas, blob, blurred, bordered, clamp, ease, ease_out, glow,
+                    mix, pop, shade, silhouette, textured, CREAM)
 
-BG          = (24, 24, 27)
-WALL        = (58, 58, 64)
-FLOOR       = (238, 238, 234)
-GRID        = (226, 226, 221)
-GOAL_RING   = (176, 176, 168)
-BOX         = (186, 158, 118)
-BOX_EDGE    = (150, 124, 88)
-BOX_DONE    = (232, 138, 46)
-BOX_DONE_ED = (196, 106, 26)
-PLAYER      = (58, 106, 178)
-PLAYER_EDGE = (38, 76, 132)
-ECHO        = (58, 106, 178)
-ICE         = (196, 226, 232)
-ICE_LINE    = (168, 206, 216)
-PIT         = (30, 30, 34)
-PIT_HALF    = (72, 66, 58)
-PLATE       = (206, 200, 186)
-PLATE_ON    = (232, 190, 120)
-DOOR        = (120, 96, 72)
-PORTAL_A    = (128, 96, 190)
-PORTAL_B    = (96, 150, 160)
-PAD         = (168, 196, 168)
-HINT        = (232, 138, 46)
-DEAD_CELL   = (208, 92, 92)
+STEP_MS = 118          # one step; walkers hop it
+SLIDE_MS = 52          # each further cell of a glide
+WARP_MS = 170
+FALL_MS = 210
+UNDO_MS = 90
+BUMP_MS = 170
 
-TEXT        = (238, 238, 234)
-TEXT_DIM    = (150, 150, 156)
-PANEL       = (36, 36, 41)
-PANEL_EDGE  = (64, 64, 70)
+INTRO_RIM = 90         # stagger between the paper rims unfolding
+INTRO_ROW = 45
+INTRO_MS = 760
 
-STEP_MS = 80
-SLIDE_MS = 40
+BODIES = ('player', 'twin', 'echo')
 
 
-def ease(t):
-    """Smooth in/out; keeps a single step from looking mechanical."""
-    if t <= 0:
-        return 0.0
-    if t >= 1:
-        return 1.0
-    return t * t * (3.0 - 2.0 * t)
+def ready(surf):
+    """Match the screen format, which makes every later blit faster."""
+    return surf.convert_alpha() if pygame.display.get_surface() else surf
 
 
-def reserve(font, *variants):
-    """Widest rendering among the given strings.
+class Actor(object):
+    """A standing piece and the motion it is still finishing."""
 
-    Used everywhere a label can switch language: reserving on the Chinese
-    string alone makes the English one overflow its box.
-    """
-    return max(font.size(v)[0] for v in variants)
-
-
-class Motion(object):
-    """One entity travelling from cell a to cell b."""
-
-    __slots__ = ('kind', 'ax', 'ay', 'bx', 'by', 'dur', 'gone')
-
-    def __init__(self, kind, a, b, cells, gone=False):
+    def __init__(self, kind, x, y, red=False):
         self.kind = kind
-        self.ax, self.ay = a
-        self.bx, self.by = b
-        self.gone = gone
-        self.dur = STEP_MS if cells <= 1 else STEP_MS + SLIDE_MS * (cells - 1)
+        self.red = red
+        self.x, self.y = float(x), float(y)
+        self.z = 0.0
+        self.path = []                # [(how, x, y, duration)]
+        self.t = 0.0
+        self.sx0, self.sy0 = self.x, self.y
+        self.facing = DOWN
+        self.turn = 1.0               # 0..1 while flipping over
+        self.foot = 1
+        self.scale = 1.0
+        self.squash = 0.0             # decays; positive = squat
+        self.tilt = 0.0
+        self.lean = None              # (dx, dy, t) after bumping
+        self.born = 0.0               # pop-in countdown
+        self.lit = False
+        self.lit_t = 0.0
+        self.gone = False
 
-    def at(self, elapsed):
-        t = ease(elapsed / float(self.dur)) if self.dur else 1.0
-        return (self.ax + (self.bx - self.ax) * t,
-                self.ay + (self.by - self.ay) * t)
+    def go(self, path):
+        self.path = path
+        self.t = 0.0
+        self.sx0, self.sy0 = self.x, self.y
+        self.scale = 1.0
+        self.z = 0.0
+
+    def face(self, d):
+        if d != self.facing:
+            if (d in (LEFT, RIGHT)) or (self.facing in (LEFT, RIGHT)):
+                self.turn = 0.0
+            self.facing = d
+
+    def total(self):
+        return sum(p[3] for p in self.path) - self.t
+
+    def tick(self, dt):
+        self.squash *= 0.80 ** (dt / 16.0)
+        self.tilt *= 0.84 ** (dt / 16.0)
+        self.turn = min(1.0, self.turn + dt / 120.0)
+        if self.born > 0:
+            self.born = max(0.0, self.born - dt)
+        if self.lit:
+            self.lit_t += dt
+        if self.lean:
+            dx, dy, t = self.lean
+            self.lean = (dx, dy, t + dt) if t + dt < BUMP_MS else None
+        self.t += dt
+        while self.path and self.t >= self.path[0][3]:
+            how, x, y, dur = self.path.pop(0)
+            self.t -= dur
+            self.x, self.y = x, y
+            self.sx0, self.sy0 = x, y
+            self.z = 0.0
+            self.scale = 1.0
+            if how == 'hop':
+                self.squash = 0.13
+            elif how == 'slide' and not self.path and self.kind == 'box':
+                self.squash = 0.07
+            elif how == 'fall':
+                self.gone = True
+        if not self.path:
+            self.t = 0.0
+            return
+        how, x, y, dur = self.path[0]
+        u = clamp(self.t / float(dur))
+        if how == 'warp':
+            self.scale = 1 - ease(u * 2) if u < .5 else ease(u * 2 - 1)
+            if u >= .5:
+                self.x, self.y = x, y
+            return
+        if how == 'fall':
+            v = ease(clamp(u * 1.8))
+            self.x = self.sx0 + (x - self.sx0) * v
+            self.y = self.sy0 + (y - self.sy0) * v
+            self.scale = 1.0 - .45 * ease(clamp(u * 1.8 - .8))
+            self.z = -.32 * ease(clamp(u * 1.8 - .8))
+            return
+        v = ease(u) if how != 'glide' else u
+        self.x = self.sx0 + (x - self.sx0) * v
+        self.y = self.sy0 + (y - self.sy0) * v
+        if how == 'hop':
+            self.z = .20 * math.sin(math.pi * u)
+
+
+class Scrap(object):
+    """One flying bit of paper."""
+
+    __slots__ = ('x', 'y', 'vx', 'vy', 'spin', 'a', 'life', 'age', 'col',
+                 'size', 'fall')
+
+    def __init__(self, x, y, vx, vy, col, size, life, fall):
+        self.x, self.y, self.vx, self.vy = x, y, vx, vy
+        self.col, self.size, self.life, self.fall = col, size, life, fall
+        self.a = random.random() * 6.28
+        self.spin = random.uniform(-9, 9)
+        self.age = 0.0
 
 
 class Renderer(object):
 
     def __init__(self, surface):
         self.surface = surface
-        self.tile = 40
-        self.ox = 0
-        self.oy = 0
-        self.motions = []
-        self.anim_t = 0.0
-        self.anim_len = 0.0
-        self.shake = 0.0
         self.enabled = True
+        self.clock = 0.0
+        self.board = None
+        self.theme = theme.MENU
+        self.tile = 48
+        self.ch = S.cell_h(48)
+        self.wh = 16
+        self.ox = self.oy = 0
+        self.rect = None
+        self.base = None
+        self.still = None
+        self.strips = {}
+        self.rims = []
+        self.blasted = frozenset()
+        self.boxes = {}
+        self.bodies = {}
+        self.falling = []
+        self.scraps = []
+        self.hold = {}                # cell -> [sprite, remaining ms]
+        self.later = []               # [remaining ms, function]
+        self.floats = []              # icons rising after a pickup
+        self.door_t = self.door_want = 0.0
+        self.intro = INTRO_MS
+        self.cheer = None
 
     # ------------------------------------------------------------ layout
 
     def fit(self, board, rect):
-        inner_w = board.width
-        inner_h = board.height
-        self.tile = max(16, min(rect.width // inner_w, rect.height // inner_h))
-        self.ox = rect.x + (rect.width - self.tile * inner_w) // 2
-        self.oy = rect.y + (rect.height - self.tile * inner_h) // 2
+        """Choose the tile size and compose the static sheets if needed."""
+        key = (rect.x, rect.y, rect.w, rect.h)
+        if self.board is board and self.rect == key:
+            return
+        self.board = board
+        self.rect = key
+        self.rims = []
+        self.theme = theme.of(board.chapter)
+        cols, rows = board.width - 2, board.height - 2
+        self.tile = int(max(26, min(86, rect.w / (cols + 1.1),
+                                    rect.h / (rows * S.SQUASH + 1.5))))
+        self.ch = S.cell_h(self.tile)
+        self.wh = int(self.tile * .27)
+        self.ox = rect.x + (rect.w - self.tile * board.width) // 2
+        self.oy = (rect.y + (rect.h - self.ch * board.height) // 2
+                   + int(self.tile * .25))
+        self._compose(frozenset())
 
     def cell_rect(self, x, y):
-        return pygame.Rect(self.ox + x * self.tile, self.oy + y * self.tile,
-                           self.tile, self.tile)
+        return pygame.Rect(self.ox + x * self.tile, self.oy + y * self.ch,
+                           self.tile, self.ch)
 
-    def px(self, fx, fy):
-        return (self.ox + fx * self.tile, self.oy + fy * self.tile)
+    def cell_at(self, pos):
+        """Board index under a mouse position, or None."""
+        if self.board is None:
+            return None
+        x = (pos[0] - self.ox) // self.tile
+        y = (pos[1] - self.oy) // self.ch
+        if 0 <= x < self.board.width and 0 <= y < self.board.height:
+            return int(y * self.board.width + x)
+        return None
+
+    # ------------------------------------------------------ static sheets
+
+    def _compose(self, blasted):
+        b, t, ch, th = self.board, self.tile, self.ch, self.theme
+        self.blasted = blasted
+        m = int(t * .9)
+        self.margin = m
+        size = (b.width * t + 2 * m, b.height * ch + 2 * m)
+
+        def rects(cells, grow=0.0):
+            return [(m + (i % b.width) * t - grow,
+                     m + (i // b.width) * ch - grow * S.SQUASH,
+                     t + 2 * grow, ch + 2 * grow * S.SQUASH) for i in cells]
+
+        solid = (b.walls - b.void) - blasted
+        body = solid | b.floor_cells | blasted
+
+        # -- rims: three sheets, widest at the bottom --------------------
+        if not self.rims or self.rims[0][0] is not b:
+            self.rims = []
+            lift = max(2, int(t * .055))
+            for k, grow in enumerate((.50, .33, .16)):
+                col = th.rims[k]
+                sheet = blob(size, rects(body, t * grow), col, t * .30)
+                stack = pygame.Surface(size, pygame.SRCALPHA)
+                stack.fill(tuple(col) + (0,))
+                sh = blurred(silhouette(sheet, (30, 16, 30), 96),
+                             max(3, t // 9))
+                stack.blit(sh, (int(t * .05), int(t * (.20 if k == 0
+                                                       else .09))))
+                edge = silhouette(sheet, shade(col, -.24))
+                for d in range(lift):
+                    stack.blit(edge, (0, lift - d))
+                stack.blit(textured(sheet), (0, 0))
+                self.rims.append((b, ready(stack), -k * lift))
+            self.rim_lift = 2 * lift
+
+        # -- floor -------------------------------------------------------
+        up = self.rim_lift
+        base = pygame.Surface(size, pygame.SRCALPHA)
+        base.fill(tuple(shade(th.floor[1], -.2)) + (0,))
+        base.blit(blob(size, rects(body), shade(th.floor[1], -.2), t * .16),
+                  (0, 0))
+        for i in sorted(b.floor_cells | blasted):
+            x, y = b.xy(i)
+            if i in b.ice:
+                img = S.ice(t, (x * 7 + y * 13) % 5 if (x * 7 + y * 13) % 5
+                            < 3 else 0)
+            else:
+                img = S.tile(t, th.floor[(x + y) % 2])
+            base.blit(img, (m + x * t, m + y * ch))
+        cast = blob(size, rects(solid), (52, 30, 44), t * .16, ss=1)
+        cast = blurred(silhouette(cast, (52, 30, 44), 92), max(3, t // 10))
+        base.blit(cast, (int(t * .10), int(t * .15)))
+        self.base = ready(base)
+        self.still = None
+
+        # -- walls, one strip per row ------------------------------------
+        top = blob(size, rects(solid), th.wall, t * .20)
+        inner = blurred(silhouette(top, (255, 255, 255)), max(4, int(t * .24)))
+        inner = pygame.mask.from_surface(inner, 214)
+        light = shade(th.wall, .13)
+        inlay = inner.to_surface(setcolor=light + (255,),
+                                 unsetcolor=light + (0,))
+        inlay = pygame.transform.smoothscale(
+            pygame.transform.smoothscale(inlay, (size[0] * 2, size[1] * 2)),
+            size)
+        sides = [silhouette(top, shade(th.side, v)) for v in (-.22, 0, .12)]
+        top.blit(silhouette(inlay, shade(th.wall, -.22), 120), (1, 2))
+        top.blit(inlay, (0, 0))
+        textured(top)
+        rng = random.Random(b.chapter * 100 + b.index)
+        for i in sorted(solid):
+            if rng.random() < .42:
+                x, y = b.xy(i)
+                img = S_motif(t, shade(th.wall, -.17), rng.randrange(3))
+                top.blit(img, (m + x * t, m + y * ch))
+        self.strips = {}
+        wh = self.wh
+        for y in sorted(set(i // b.width for i in solid)):
+            area = pygame.Rect(0, m + y * ch, size[0], ch)
+            strip = pygame.Surface((size[0], ch + wh), pygame.SRCALPHA)
+            strip.fill(tuple(th.side) + (0,))
+            sheet_h = max(3, wh // 4)
+            for k in range(wh):
+                tone = 0 if k % sheet_h == 0 else (2 if k % sheet_h ==
+                                                   sheet_h - 1 else 1)
+                strip.blit(sides[tone], (0, wh - k), area)
+            strip.blit(top, (0, 0), area)
+            self.strips[y] = ready(strip)
+
+    def _press(self):
+        """Flatten rims and floor into one sheet, cropped to its ink."""
+        w, h = self.base.get_size()
+        out = pygame.Surface((w, h + self.rim_lift * 2), pygame.SRCALPHA)
+        for _, sheet, dy in self.rims:
+            sheet.set_alpha(255)
+            out.blit(sheet, (0, dy + self.rim_lift))
+        self.base.set_alpha(255)
+        out.blit(self.base, (0, 0))
+        area = out.get_bounding_rect()
+        return ready(out.subsurface(area).copy()), area
+
+    # ------------------------------------------------------------- state
+
+    def reset(self, board, st, rect, intro=True):
+        """Put every piece on its starting cell.  The stage itself is kept
+        if it is already standing, so restarting a level is instant."""
+        self.fit(board, rect)
+        if st.blasted != self.blasted:
+            self._compose(st.blasted)
+        self.boxes = {}
+        self.bodies = {}
+        for i in st.boxes:
+            self._add_box(st, i)
+        for name in BODIES:
+            i = getattr(st, name)
+            if i >= 0:
+                self.bodies[name] = Actor(name, *board.xy(i))
+        self.falling = []
+        self.scraps = []
+        self.hold = {}
+        self.later = []
+        self.floats = []
+        self.cheer = None
+        self.door_t = self.door_want = \
+            1.0 if board.is_open_door(st) else 0.0
+        self.intro = 0.0 if intro and self.enabled else INTRO_MS
+
+    def _add_box(self, st, i):
+        a = Actor('box', *self.board.xy(i), red=i in st.red)
+        a.lit = self._home(st, i)
+        a.lit_t = 9999.0
+        self.boxes[i] = a
+        return a
+
+    def _home(self, st, i):
+        b = self.board
+        return i in b.goals and (i in b.red_goals) == (i in st.red)
 
     # --------------------------------------------------------- animation
 
-    def begin(self, board, old, new):
-        """Derive what visibly moved between two states."""
-        self.motions = []
-        self.anim_t = 0.0
-        self.anim_len = 0.0
-        if not self.enabled:
-            return
-
-        def xy(i):
-            return board.xy(i)
-
-        if old.player != new.player:
-            a, b = xy(old.player), xy(new.player)
-            cells = abs(a[0] - b[0]) + abs(a[1] - b[1])
-            self.motions.append(Motion('player', a, b, max(1, cells)))
-
-        gone = old.boxes - new.boxes
-        added = new.boxes - old.boxes
-        # pair each departed box with the nearest arrival
-        pool = list(added)
-        for g in gone:
-            ga = xy(g)
-            if pool:
-                best = min(pool, key=lambda c: abs(xy(c)[0] - ga[0]) +
-                           abs(xy(c)[1] - ga[1]))
-                pool.remove(best)
-                gb = xy(best)
-                cells = abs(ga[0] - gb[0]) + abs(ga[1] - gb[1])
-                self.motions.append(Motion('box', ga, gb, max(1, cells)))
+    def _route(self, actor, path):
+        """Engine trace to screen segments."""
+        b = self.board
+        walker = actor.kind != 'box'
+        out = []
+        for n, (cell, how) in enumerate(path):
+            x, y = b.xy(cell)
+            if how == 'warp':
+                out.append(('warp', x, y, WARP_MS))
+            elif how == 'fall':
+                out.append(('fall', x, y, FALL_MS))
+            elif n == 0:
+                out.append(('hop' if walker else 'slide', x, y, STEP_MS))
             else:
-                self.motions.append(Motion('box', ga, ga, 1, gone=True))
+                out.append(('glide', x, y, SLIDE_MS))
+        return out
 
-        if old.echo >= 0 and new.echo >= 0 and old.echo != new.echo:
-            a, b = xy(old.echo), xy(new.echo)
-            cells = abs(a[0] - b[0]) + abs(a[1] - b[1])
-            self.motions.append(Motion('echo', a, b, max(1, cells)))
+    def begin(self, board, old, new, trace=None, action=None):
+        """Animate from one state to the next.
 
-        if self.motions:
-            self.anim_len = max(m.dur for m in self.motions)
+        With a trace the pieces follow it.  Without one (undo, items) they
+        take the short way.
+        """
+        if not self.enabled:
+            self._snap(new)
+            return
+        longest = 0.0
+        moved = set()
+        falls = {}
+        for who, start, path in trace or ():
+            if who == 'box':
+                a = self.boxes.pop(start, None)
+                if a is None:
+                    continue
+                route = self._route(a, path)
+                a.go(route)
+                if path[-1][1] == 'fall':
+                    self.falling.append(a)
+                    falls[path[-1][0]] = a.total()
+                else:
+                    self.boxes[path[-1][0]] = a
+                self._dust(start, path)
+            else:
+                a = self.bodies.get(who)
+                if a is None:
+                    continue
+                x0, y0 = board.xy(start)
+                x1, y1 = board.xy(path[0][0])
+                for d, (dx, dy) in enumerate(((0, -1), (0, 1), (-1, 0),
+                                              (1, 0))):
+                    if (x1 - x0, y1 - y0) == (dx, dy):
+                        a.face(d)
+                a.foot = -a.foot
+                a.go(self._route(a, path))
+                moved.add(who)
+            longest = max(longest, a.total())
 
-    def bump(self):
+        if action is not None and len(action) > 1 \
+                and action[0] in ('pull', 'bomb', 'swap'):
+            self.bodies['player'].face(action[1])
+        jump = action is not None and action[0] in ('anchor', 'swap')
+        self._reconcile(new, moved, jump)
+
+        for cell, a in self.boxes.items():
+            home = self._home(new, cell)
+            if home and not a.lit:
+                self._after(a.total(), self._light(a, cell))
+            elif not home and a.lit:
+                a.lit = False
+
+        # tiles change when the piece that changed them gets there
+        for cell in (old.pits - new.pits) | (new.half - old.half):
+            if cell in falls:
+                self._hold(cell, old, falls[cell])
+                self._after(falls[cell], self._puff(cell, theme.TEAL, 9))
+        for cell in new.pits - old.pits:
+            self._hold(cell, old, STEP_MS * .55)
+            self._after(STEP_MS * .55,
+                        self._puff(cell, (250, 220, 150), 12))
+        for cell in new.blasted - old.blasted:
+            self._after(60, self._puff(cell, self.theme.wall, 20, 1.5))
+        if new.blasted != self.blasted:
+            self._compose(new.blasted)
+        for cell in old.loot - new.loot:
+            if trace is not None:
+                x, y = board.xy(cell)
+                name = ('pull', 'bomb', 'anchor', 'swap')[board.loot[cell]]
+                self.floats.append([name, x, y, 0.0])
+
+    def _reconcile(self, new, moved, jump):
+        """Bring every piece the trace did not mention to where the state
+        says it is."""
+        b = self.board
+        lost = [i for i in self.boxes if i not in new.boxes]
+        fresh = [i for i in new.boxes if i not in self.boxes]
+        for i in lost:
+            a = self.boxes[i]
+            same = [j for j in fresh if (j in new.red) == a.red]
+            if not same:
+                del self.boxes[i]
+                continue
+            j = min(same, key=lambda c: abs(b.xy(c)[0] - b.xy(i)[0])
+                    + abs(b.xy(c)[1] - b.xy(i)[1]))
+            fresh.remove(j)
+            self.boxes[j] = self.boxes.pop(i)
+            x, y = b.xy(j)
+            a.go([('warp', x, y, WARP_MS) if jump
+                  else ('slide', x, y, UNDO_MS)])
+        for i in fresh:
+            self._add_box(new, i).born = 160.0
+        for i, a in self.boxes.items():        # colours after a double swap
+            a.red = i in new.red
+        for name in BODIES:
+            i = getattr(new, name)
+            if i < 0:
+                self.bodies.pop(name, None)
+                continue
+            x, y = b.xy(i)
+            a = self.bodies.get(name)
+            if a is None:
+                a = self.bodies[name] = Actor(name, x, y)
+                a.born = 260.0
+            elif name not in moved:
+                end = a.path[-1][1:3] if a.path else (a.x, a.y)
+                if end != (x, y):
+                    a.go([('warp', x, y, WARP_MS) if jump
+                          else ('slide', x, y, UNDO_MS)])
+
+    def _snap(self, new):
+        """No animation: rebuild the pieces in place."""
+        facing = dict((k, a.facing) for k, a in self.bodies.items())
+        self.boxes = {}
+        for i in new.boxes:
+            self._add_box(new, i)
+        self.bodies = {}
+        for name in BODIES:
+            i = getattr(new, name)
+            if i >= 0:
+                self.bodies[name] = Actor(name, *self.board.xy(i))
+                self.bodies[name].facing = facing.get(name, DOWN)
+        self.hold = {}
+        self.falling = []
+        if new.blasted != self.blasted:
+            self._compose(new.blasted)
+
+    def bump(self, direction=None):
+        """The player walked into something."""
+        a = self.bodies.get('player')
+        if a is None or not self.enabled:
+            return
+        if direction is None:
+            a.tilt = 9
+            return
+        a.face(direction)
+        dx, dy = ((0, -1), (0, 1), (-1, 0), (1, 0))[direction]
+        a.lean = (dx, dy, 0.0)
+
+    def celebrate(self):
         if self.enabled:
-            self.shake = 90.0
+            self.cheer = 0.0
+
+    def _after(self, ms, fn):
+        self.later.append([ms, fn])
+
+    def _hold(self, cell, old, ms):
+        self.hold[cell] = [self._ground(cell, old), ms]
+
+    def _light(self, actor, cell):
+        def run():
+            if self.boxes.get(cell) is actor and not actor.lit:
+                actor.lit = True
+                actor.lit_t = 0.0
+                actor.squash = .16
+                self._puff(cell, theme.GOLD, 10, 1.0)()
+        return run
+
+    def _puff(self, cell, color, n, power=1.0):
+        def run():
+            r = self.cell_rect(*self.board.xy(cell))
+            t = self.tile
+            for _ in range(n):
+                a = random.random() * 2 * math.pi
+                v = t * random.uniform(.8, 2.6) * power
+                self.scraps.append(Scrap(
+                    r.centerx, r.centery, math.cos(a) * v,
+                    math.sin(a) * v * .7 - t * 2.2 * power,
+                    shade(color, random.uniform(-.2, .4)),
+                    t * random.uniform(.05, .11),
+                    random.uniform(420, 800), t * 9))
+        return run
+
+    def _dust(self, start, path):
+        r = self.cell_rect(*self.board.xy(start))
+        t = self.tile
+        for _ in range(3):
+            self.scraps.append(Scrap(
+                r.centerx + random.uniform(-.3, .3) * t, r.bottom - t * .12,
+                random.uniform(-1, 1) * t, random.uniform(-1.6, -.5) * t,
+                shade(self.theme.floor[1], -.12), t * .05,
+                random.uniform(240, 420), t * 6))
+
+    def confetti(self, n=70):
+        sw, _ = self.surface.get_size()
+        cols = (theme.RED, theme.GOLD, theme.TEAL, (246, 150, 150),
+                (120, 180, 110), (250, 244, 230))
+        for _ in range(n):
+            self.scraps.append(Scrap(
+                random.uniform(0, sw), random.uniform(-260, -10),
+                random.uniform(-40, 40), random.uniform(120, 260),
+                random.choice(cols), random.uniform(5, 9),
+                random.uniform(2600, 4200), 26))
 
     def tick(self, dt):
-        if self.anim_len > 0:
-            self.anim_t += dt
-            if self.anim_t >= self.anim_len:
-                self.anim_t = 0.0
-                self.anim_len = 0.0
-                self.motions = []
-        if self.shake > 0:
-            self.shake = max(0.0, self.shake - dt)
+        self.clock += dt
+        self.door_t += (self.door_want - self.door_t) * (1 - .78 **
+                                                         (dt / 16.0))
+        if self.intro < INTRO_MS:
+            self.intro += dt
+        for a in self.boxes.values():
+            a.tick(dt)
+        for a in self.bodies.values():
+            a.tick(dt)
+        for a in self.falling:
+            a.tick(dt)
+        self.falling = [a for a in self.falling if not a.gone]
+        for cell in list(self.hold):
+            self.hold[cell][1] -= dt
+            if self.hold[cell][1] <= 0:
+                del self.hold[cell]
+        due = []
+        for item in self.later:
+            item[0] -= dt
+            if item[0] <= 0:
+                due.append(item)
+        if due:
+            self.later = [i for i in self.later if i[0] > 0]
+            for item in due:
+                item[1]()
+        s = dt / 1000.0
+        for p in self.scraps:
+            p.age += dt
+            p.vy += p.fall * s
+            p.x += p.vx * s
+            p.y += p.vy * s
+            p.a += p.spin * s
+        self.scraps = [p for p in self.scraps if p.age < p.life]
+        for f in self.floats:
+            f[3] += dt
+        self.floats = [f for f in self.floats if f[3] < 700]
+        if self.cheer is not None:
+            self.cheer += dt
 
     def busy(self):
-        return self.anim_len > 0
+        """Is any piece still on its way?"""
+        if any(a.path for a in self.boxes.values()):
+            return True
+        return bool(self.falling) or any(
+            a.path for a in self.bodies.values())
 
-    def _moving(self, kind, cell):
-        """Return the animated position for an entity, or None."""
-        if self.anim_len <= 0:
-            return None
-        for m in self.motions:
-            if m.kind != kind:
-                continue
-            if (m.bx, m.by) == cell and not m.gone:
-                return m.at(self.anim_t)
+    def settle(self):
+        """Finish all motion at once (tests, screenshots)."""
+        self.intro = INTRO_MS
+        for _ in range(200):
+            self.tick(16)
+            if not self.busy() and not self.later:
+                break
+
+    # -------------------------------------------------------------- tiles
+
+    def _ground(self, i, st):
+        """Sprite of a cell whose floor can change, or None."""
+        b, t = self.board, self.tile
+        if i in st.pits:
+            deep = i in b.deep
+            return S.pit(t, deep, i in st.half,
+                         torn=i in b.thin)
+        if i in st.thin:
+            return S.tissue(t)
+        if i in b.pits or i in b.deep or i in b.thin:
+            return S.patch(t)
         return None
 
-    # ------------------------------------------------------------- tiles
+    def _floor_things(self, st):
+        b, t, surf = self.board, self.tile, self.surface
+        for i in b.pits | b.deep | b.thin:
+            r = self.cell_rect(*b.xy(i))
+            img = self.hold[i][0] if i in self.hold else self._ground(i, st)
+            surf.blit(img, r)
+        phase = int(self.clock / 70) % 8
+        for i, d in b.wind.items():
+            surf.blit(S.wind_tile(t, d, phase), self.cell_rect(*b.xy(i)))
+        for i in b.plates:
+            down = (i in st.boxes or i == st.player or i == st.echo
+                    or i == st.twin)
+            surf.blit(S.plate(t, down), self.cell_rect(*b.xy(i)))
+        frame = int(self.clock / 45) % S.SPIN_FRAMES
+        order = sorted(min(i, o) for i, o in b.portals.items())
+        pair = dict((i, k) for k, i in enumerate(sorted(set(order))))
+        for i, o in b.portals.items():
+            surf.blit(S.portal(t, pair[min(i, o)], frame),
+                      self.cell_rect(*b.xy(i)))
+        for i in b.echo_pads:
+            r = self.cell_rect(*b.xy(i))
+            surf.blit(S.pad(t), r)
+            if st.echo < 0:
+                img = S.ripple(t, int(self.clock / 110) % 12)
+                surf.blit(img, img.get_rect(center=r.center))
+        for i in b.goals:
+            r = self.cell_rect(*b.xy(i))
+            red = i in b.red_goals
+            a = self.boxes.get(i)
+            if a is not None and a.lit:
+                k = pop(a.lit_t / 420.0)
+                img = S.bloom(t, red)
+                if k < .98 or a.lit_t < 420:
+                    img = pygame.transform.smoothscale(
+                        img, (max(1, int(img.get_width() * k)),
+                              max(1, int(img.get_height() * k))))
+                surf.blit(img, img.get_rect(center=r.center))
+            else:
+                surf.blit(S.goal(t, red), r)
 
-    def _floor(self, r):
-        pygame.draw.rect(self.surface, FLOOR, r)
-        pygame.draw.rect(self.surface, GRID, r, 1)
+    # ------------------------------------------------------------- pieces
 
-    def _ice(self, r):
-        pygame.draw.rect(self.surface, ICE, r)
-        step = max(6, self.tile // 4)
-        for k in range(-r.height, r.width, step):
-            x1 = r.x + k
-            pygame.draw.line(self.surface, ICE_LINE,
-                             (max(r.x, x1), r.y + max(0, r.x - x1)),
-                             (min(r.right, x1 + r.height),
-                              r.y + min(r.height, r.right - x1)), 1)
-        pygame.draw.rect(self.surface, GRID, r, 1)
+    def _screen(self, x, y):
+        """Centre of the floor under a piece at fractional cell (x, y)."""
+        return (self.ox + (x + .5) * self.tile, self.oy + (y + .5) * self.ch)
 
-    def _pit(self, r, half, deep=False):
-        """Draw a pit.
+    def _place(self, img, cx, foot, sx=1.0, sy=1.0, tilt=0.0):
+        """Blit a standing sprite by its bottom centre."""
+        if abs(sx - 1) > .012 or abs(sy - 1) > .012:
+            img = pygame.transform.smoothscale(
+                img, (max(1, int(img.get_width() * sx)),
+                      max(1, int(img.get_height() * sy))))
+        if abs(tilt) > .6:
+            img = pygame.transform.rotozoom(img, tilt, 1.0)
+        self.surface.blit(img, img.get_rect(midbottom=(int(cx), int(foot))))
 
-        A shallow pit and an unfilled deep pit MUST look different: one
-        costs a single box, the other costs two, and that difference
-        decides whether the level is solvable at all.  Drawing them
-        identically (as v1.0 did) hides information the player needs to
-        plan with, which reads as unfairness rather than difficulty.
+    def _soft_shadow(self, cx, cy, w, alpha=70):
+        key = int(w)
+        img = _oval_shadow(key, alpha)
+        self.surface.blit(img, img.get_rect(center=(int(cx + self.tile * .05),
+                                                    int(cy))))
 
-        shallow      plain dark well
-        deep, empty  dark well with a second inner ring (= two boxes)
-        deep, half   lighter fill, one box already swallowed
-        """
-        pygame.draw.rect(self.surface, FLOOR, r)
-        pad = max(3, self.tile // 8)
-        inset = r.inflate(-pad, -pad)
-        rad = max(2, self.tile // 8)
-        pygame.draw.rect(self.surface, PIT_HALF if half else PIT, inset,
-                         border_radius=rad)
-        if half:
-            pygame.draw.rect(self.surface, PIT, inset, 2, border_radius=rad)
-        elif deep:
-            inner = inset.inflate(-pad * 2, -pad * 2)
-            if inner.width > 2 and inner.height > 2:
-                pygame.draw.rect(self.surface, PIT_HALF, inner, 2,
-                                 border_radius=max(1, rad // 2))
+    def _draw_box(self, a):
+        t = self.tile
+        cx, cy = self._screen(a.x, a.y)
+        k = a.scale * (pop(1 - a.born / 160.0) if a.born else 1.0)
+        if k < .04:
+            return
+        hop = 0.0
+        if self.cheer is not None:
+            u = (self.cheer - (a.x + a.y) * 45) / 420.0
+            if 0 < u < 1:
+                hop = math.sin(math.pi * u) * .42
+        # set back a little, so a wall in front hides less of it
+        foot = cy + self.ch * .40 - (a.z + hop) * t
+        if a.lit and a.z >= 0:
+            pulse = .92 + .08 * math.sin(self.clock / 420.0 + a.x)
+            g = glow(int(t * 1.05), (255, 196, 92), 130)
+            r = g.get_rect(center=(int(cx), int(foot - t * .45)))
+            g.set_alpha(int(255 * pulse * min(1, a.lit_t / 300.0)))
+            self.surface.blit(g, r)
+        img = S.box(t, a.red, a.lit)
+        self._place(img, cx, foot, k * (1 + a.squash * .7),
+                    k * (1 - a.squash), a.tilt)
+        if not a.path and not a.lit:
+            i = self.board.idx(int(round(a.x)), int(round(a.y)))
+            if i in self.board.goals:          # wrong colour: say what the
+                tag = _covered(int(t * .5),    # box is hiding
+                               i in self.board.red_goals)
+                self.surface.blit(tag, tag.get_rect(
+                    center=(int(cx + t * .30), int(foot - t * .80))))
 
-    def _box(self, cx, cy, done):
-        pad = max(3, self.tile // 9)
-        r = pygame.Rect(cx + pad, cy + pad,
-                        self.tile - 2 * pad, self.tile - 2 * pad)
-        rad = max(3, self.tile // 7)
-        if done:
-            glow = r.inflate(pad, pad)
-            s = pygame.Surface((glow.width, glow.height), pygame.SRCALPHA)
-            pygame.draw.rect(s, (BOX_DONE[0], BOX_DONE[1], BOX_DONE[2], 60),
-                             s.get_rect(), border_radius=rad + 3)
-            self.surface.blit(s, glow.topleft)
-        pygame.draw.rect(self.surface, BOX_DONE if done else BOX, r,
-                         border_radius=rad)
-        pygame.draw.rect(self.surface, BOX_DONE_ED if done else BOX_EDGE, r,
-                         2, border_radius=rad)
+    def _draw_body(self, a, st):
+        t = self.tile
+        cx, cy = self._screen(a.x, a.y)
+        k = a.scale * (pop(1 - a.born / 260.0) if a.born else 1.0)
+        if k < .04:
+            return
+        view = {UP: 'back', DOWN: 'front'}.get(a.facing, 'side')
+        eyes = 'open'
+        if (self.clock + len(a.kind) * 700) % 3600 < 130:
+            eyes = 'shut'
+        step = a.foot if a.path else 0
+        z = a.z
+        lift = 0.0
+        if self.cheer is not None:
+            lift = abs(math.sin(self.cheer / 170.0)) * .22
+            view, eyes = 'front', 'shut'
+            step = 1 if int(self.cheer / 170) % 2 else -1
+        img = S.person(t, a.kind, view, eyes, step)
+        if view == 'side' and a.facing == LEFT:
+            img = pygame.transform.flip(img, True, False)
+        breathe = .016 * math.sin(self.clock / 330.0) if not a.path else 0.0
+        turn = .25 + .75 * math.sin(a.turn * math.pi / 2)
+        tilt = a.tilt
+        if a.path and a.path[0][0] == 'hop':
+            tilt += {LEFT: 5, RIGHT: -5}.get(a.facing, 0)
+        elif a.path and a.path[0][0] == 'glide':
+            tilt += {LEFT: -9, RIGHT: 9}.get(a.facing, 0)
+        if a.lean:
+            dx, dy, lt = a.lean
+            u = math.sin(math.pi * lt / BUMP_MS)
+            cx += dx * u * t * .13
+            cy += dy * u * t * .10
+            tilt -= dx * u * 9
+        if a.kind == 'echo':                   # a fresh echo peeks out from
+            p = self.bodies.get('player')      # behind whoever made it
+            if p is not None and abs(p.x - a.x) + abs(p.y - a.y) < .3:
+                cx -= t * .24
+        foot = cy + self.ch * .30 - (z + lift) * t
+        self._place(img, cx, foot, k * turn * (1 + a.squash * .7),
+                    k * (1 - a.squash + breathe), tilt)
 
-    def _player(self, cx, cy, alpha=255):
-        pad = max(4, self.tile // 6)
-        r = pygame.Rect(cx + pad, cy + pad,
-                        self.tile - 2 * pad, self.tile - 2 * pad)
-        if alpha >= 255:
-            pygame.draw.ellipse(self.surface, PLAYER, r)
-            pygame.draw.ellipse(self.surface, PLAYER_EDGE, r, 2)
+    # --------------------------------------------------------------- main
+
+    def draw(self, board, st, hint=(), dead_cells=(), aims=(), hover=None,
+             trail=()):
+        t, ch, surf = self.tile, self.ch, self.surface
+        m = self.margin
+        at = (self.ox - m, self.oy - m)
+        intro = self.intro < INTRO_MS
+
+        # -- paper rims and floor ----------------------------------------
+        if intro:
+            for k, (_, sheet, dy) in enumerate(self.rims):
+                u = clamp((self.intro - k * INTRO_RIM) / 300.0)
+                sheet.set_alpha(int(255 * min(1, u * 1.6)))
+                surf.blit(sheet, (at[0], at[1] + dy + self.rim_lift
+                                  + int((1 - pop(u)) * 60)))
+            u = clamp((self.intro - 230) / 260.0)
+            self.base.set_alpha(int(255 * u))
+            surf.blit(self.base, (at[0], at[1] + int((1 - pop(u)) * 40)))
+            if u < 1:
+                return
         else:
-            s = pygame.Surface((r.width, r.height), pygame.SRCALPHA)
-            pygame.draw.ellipse(s, (ECHO[0], ECHO[1], ECHO[2], alpha),
-                                s.get_rect())
-            pygame.draw.ellipse(s, (PLAYER_EDGE[0], PLAYER_EDGE[1],
-                                    PLAYER_EDGE[2], alpha), s.get_rect(), 2)
-            self.surface.blit(s, r.topleft)
+            if self.still is None:
+                self.still = self._press()
+            surf.blit(self.still[0], (at[0] + self.still[1].x,
+                                      at[1] + self.still[1].y))
 
-    # ------------------------------------------------------------ codex
+        self._floor_things(st)
+
+        for i in dead_cells:
+            r = self.cell_rect(*board.xy(i))
+            surf.blit(_wash(r.w, r.h, (208, 70, 70), 74), r)
+        for n, i in enumerate(trail):
+            r = self.cell_rect(*board.xy(i))
+            pygame.draw.circle(surf, (58, 132, 146), r.center,
+                               max(3, t // 11))
+            pygame.draw.circle(surf, CREAM, r.center, max(1, t // 22))
+        if hover is not None and hover in board.floor_cells:
+            r = self.cell_rect(*board.xy(hover))
+            surf.blit(_frame(r.w, r.h, self.theme.accent, 120), r)
+        beat = .5 + .5 * math.sin(self.clock / 160.0)
+        for i in hint:
+            r = self.cell_rect(*board.xy(i)).inflate(int(beat * 6),
+                                                     int(beat * 6))
+            surf.blit(_frame(r.w, r.h, (238, 120, 40), 235), r)
+
+        # -- pin, item pickups -------------------------------------------
+        if st.anchor >= 0:
+            cx, cy = self._screen(*board.xy(st.anchor))
+            img = S.icon('anchor', int(t * .56))
+            surf.blit(img, img.get_rect(midbottom=(int(cx + t * .24),
+                                                   int(cy + ch * .1))))
+
+        # -- shadows, under everything that stands -------------------------
+        for a in self.boxes.values():
+            if a.z >= 0 and a.scale > .3:
+                cx, cy = self._screen(a.x, a.y)
+                self._soft_shadow(cx + t * .05, cy + ch * .30, t * 1.02)
+        for a in self.bodies.values():
+            cx, cy = self._screen(a.x, a.y)
+            self._soft_shadow(cx, cy + ch * .34, t * (.66 - a.z * .5))
+
+        # -- standing pieces, back to front --------------------------------
+        queue = []
+        for y, strip in self.strips.items():
+            u = 1.0
+            if intro:
+                u = clamp((self.intro - 380 - (y - 1) * INTRO_ROW * .6)
+                          / 230.0)
+            if u > 0:
+                queue.append((y - .02, 0, self._strip_painter(strip, y, u,
+                                                              at[0])))
+        self.door_want = 1.0 if board.is_open_door(st) else 0.0
+        for i in board.doors:
+            x, y = board.xy(i)
+            ajar = 1.0 if (i in st.boxes or i in (st.player, st.twin,
+                                                  st.echo)) else self.door_t
+            queue.append((y + .02, 1, self._door_painter(x, y, ajar)))
+        spin = int(self.clock / 16) % S.SPIN_FRAMES
+        for i in board.wind:
+            if i in st.boxes:
+                continue
+            x, y = board.xy(i)
+            queue.append((y - .01, 1, self._wheel_painter(x, y, spin)))
+        for i in st.loot:
+            if i not in st.boxes:
+                x, y = board.xy(i)
+                queue.append((y, 1, self._loot_painter(i, x, y)))
+        if not intro or self.intro > 560:
+            for a in self.boxes.values():
+                queue.append((a.y + (.05 if a.path else 0), 2,
+                              lambda a=a: self._draw_box(a)))
+            for a in self.falling:
+                queue.append((a.y - .4, 0, lambda a=a: self._draw_box(a)))
+            for name in ('echo', 'twin', 'player'):
+                a = self.bodies.get(name)
+                if a is not None:
+                    queue.append((a.y + .10, 3,
+                                  lambda a=a: self._draw_body(a, st)))
+        queue.sort(key=lambda q: (q[0], q[1]))
+        for q in queue:
+            q[2]()
+
+        # -- aiming an item ------------------------------------------------
+        for d, i in aims:
+            r = self.cell_rect(*board.xy(i))
+            img = _aim(t, d)
+            k = 1 + .10 * beat
+            img = pygame.transform.smoothscale(
+                img, (int(img.get_width() * k), int(img.get_height() * k)))
+            surf.blit(img, img.get_rect(center=r.center))
+        for name, x, y, age in self.floats:
+            cx, cy = self._screen(x, y)
+            img = S.icon(name, int(t * .6)).copy()
+            img.set_alpha(int(255 * (1 - clamp((age - 350) / 350.0))))
+            surf.blit(img, img.get_rect(center=(int(cx), int(
+                cy - t * (.7 + .8 * ease_out(age / 700.0))))))
+        self.draw_scraps()
+
+    def draw_scraps(self):
+        for p in self.scraps:
+            k = p.size * (1 - clamp((p.age / p.life - .7) / .3))
+            if k < .6:
+                continue
+            ca, sa = math.cos(p.a) * k, math.sin(p.a) * k
+            f = .45 + .55 * abs(math.sin(p.a * 1.7))
+            pts = [(p.x + ca, p.y + sa), (p.x - sa * f, p.y + ca * f),
+                   (p.x - ca, p.y - sa), (p.x + sa * f, p.y - ca * f)]
+            pygame.draw.polygon(self.surface, p.col, pts)
+
+    def _strip_painter(self, strip, y, u, x0):
+        def run():
+            drop = int((1 - pop(u)) * self.tile * .9)
+            strip.set_alpha(int(255 * min(1, u * 2)) if u < 1 else 255)
+            self.surface.blit(strip, (x0, self.oy + y * self.ch - self.wh
+                                      - drop))
+        return run
+
+    def _door_painter(self, x, y, ajar):
+        def run():
+            cx, cy = self._screen(x, y)
+            img = S.door(self.tile, int(round(ajar * 6)))
+            self.surface.blit(img, img.get_rect(
+                midbottom=(int(cx), int(cy + self.ch * .42))))
+        return run
+
+    def _wheel_painter(self, x, y, frame):
+        def run():
+            cx, cy = self._screen(x, y)
+            img = S.pinwheel(self.tile * .60, frame)
+            self.surface.blit(img, img.get_rect(center=(int(cx), int(cy))))
+        return run
+
+    def _loot_painter(self, i, x, y):
+        def run():
+            cx, cy = self._screen(x, y)
+            t = self.tile
+            bob = math.sin(self.clock / 300.0 + x) * t * .05
+            g = glow(int(t * .55), (255, 214, 110), 110)
+            self.surface.blit(g, g.get_rect(center=(int(cx),
+                                                    int(cy - t * .12))))
+            self._soft_shadow(cx, cy + self.ch * .25, t * .4)
+            name = ('pull', 'bomb', 'anchor', 'swap')[self.board.loot[i]]
+            img = S.icon(name, int(t * .66))
+            self.surface.blit(img, img.get_rect(
+                center=(int(cx), int(cy - t * .16 + bob))))
+        return run
+
+    # -------------------------------------------------------------- codex
 
     def draw_sample(self, rect, kind):
-        """Render one cell of the given kind, using the SAME primitives the
-        board uses.  The legend therefore cannot drift out of sync with the
-        game -- a legend that lies is worse than no legend."""
-        old_tile, old_ox, old_oy = self.tile, self.ox, self.oy
-        self.tile = min(rect.width, rect.height)
-        self.ox, self.oy = rect.x, rect.y
-        r = pygame.Rect(rect.x, rect.y, self.tile, self.tile)
+        """One cell of the given kind, made of the SAME sprites the board
+        uses, so the legend cannot drift out of step with the game."""
+        t = min(rect.w, rect.h)
+        th = theme.MENU
+        ch = S.cell_h(t)
+        cell = pygame.Rect(rect.x, rect.y + (rect.h - ch), t, ch)
+        surf = self.surface
+        frame = int(self.clock / 45) % S.SPIN_FRAMES
+        ground = {'ice': lambda: S.ice(t, 2), 'pit': lambda: S.pit(t),
+                  'deep': lambda: S.pit(t, True), 'thin': lambda: S.tissue(t),
+                  'deep_half': lambda: S.pit(t, True, True),
+                  'torn': lambda: S.pit(t, torn=True),
+                  'patch': lambda: S.patch(t),
+                  'wind': lambda: S.wind_tile(t, RIGHT,
+                                              int(self.clock / 70) % 8)}
+        surf.blit(S.tile(t, th.floor[0]), cell)
+        if kind in ground:
+            surf.blit(ground[kind](), cell)
+        foot = (cell.centerx, cell.bottom - int(t * .02))
+        flat = {'goal': lambda: S.goal(t), 'red_goal': lambda: S.goal(t, True),
+                'plate': lambda: S.plate(t), 'pad': lambda: S.pad(t),
+                'plate_on': lambda: S.plate(t, True),
+                'portal': lambda: S.portal(t, 0, frame)}
+        up = {'box': lambda: S.box(t), 'red': lambda: S.box(t, True),
+              'box_done': lambda: S.box(t, False, True),
+              'player': lambda: S.person(t), 'door': lambda: S.door(t),
+              'twin': lambda: S.person(t, 'twin'),
+              'door_open': lambda: S.door(t, 6),
+              'echo': lambda: S.person(t, 'echo')}
+        if kind in flat:
+            surf.blit(flat[kind](), cell)
+        elif kind == 'wind':
+            img = S.pinwheel(t * .6, int(self.clock / 16) % S.SPIN_FRAMES)
+            surf.blit(img, img.get_rect(center=cell.center))
+        elif kind == 'wall':
+            wh = int(t * .3)
+            pygame.draw.rect(surf, th.side, cell, border_radius=t // 7)
+            pygame.draw.rect(surf, th.wall, cell.move(0, -wh),
+                             border_radius=t // 7)
+            pygame.draw.rect(surf, shade(th.wall, .13),
+                             cell.move(0, -wh).inflate(-t // 4, -t // 4),
+                             border_radius=t // 9)
+        elif kind in up:
+            if kind == 'box_done':
+                img = S.bloom(t)
+                surf.blit(img, img.get_rect(center=cell.center))
+            img = up[kind]()
+            surf.blit(img, img.get_rect(midbottom=foot))
+        elif kind in ('pull', 'bomb', 'anchor', 'swap'):
+            img = S.icon(kind, int(t * .74))
+            surf.blit(img, img.get_rect(center=(cell.centerx,
+                                                cell.centery - int(t * .1))))
 
-        if kind == 'wall':
-            pygame.draw.rect(self.surface, WALL, r)
-        elif kind == 'ice':
-            self._ice(r)
-        elif kind == 'pit':
-            self._pit(r, False, False)
-        elif kind == 'deep':
-            self._pit(r, False, True)
-        elif kind == 'deep_half':
-            self._pit(r, True, True)
-        else:
-            self._floor(r)
 
-        if kind == 'goal':
-            pygame.draw.circle(self.surface, GOAL_RING, r.center,
-                               max(3, self.tile // 7))
-        elif kind == 'box':
-            self._box(r.x, r.y, False)
-        elif kind == 'box_done':
-            pygame.draw.circle(self.surface, GOAL_RING, r.center,
-                               max(3, self.tile // 7))
-            self._box(r.x, r.y, True)
-        elif kind == 'player':
-            self._player(r.x, r.y)
-        elif kind == 'echo':
-            self._player(r.x, r.y, alpha=102)
-        elif kind == 'plate':
-            pygame.draw.rect(self.surface, PLATE,
-                             r.inflate(-max(4, self.tile // 5),
-                                       -max(4, self.tile // 5)),
-                             border_radius=3)
-        elif kind == 'plate_on':
-            pygame.draw.rect(self.surface, PLATE_ON,
-                             r.inflate(-max(4, self.tile // 5),
-                                       -max(4, self.tile // 5)),
-                             border_radius=3)
-        elif kind == 'door':
-            pygame.draw.rect(self.surface, DOOR,
-                             r.inflate(-max(2, self.tile // 8), 0))
-        elif kind == 'door_open':
-            pygame.draw.rect(self.surface, DOOR, r, 2)
-        elif kind == 'portal_a':
-            pygame.draw.circle(self.surface, PORTAL_A, r.center,
-                               self.tile // 3, 3)
-        elif kind == 'portal_b':
-            pygame.draw.circle(self.surface, PORTAL_B, r.center,
-                               self.tile // 3, 3)
-        elif kind == 'pad':
-            pygame.draw.circle(self.surface, PAD, r.center, self.tile // 3, 2)
-            pygame.draw.circle(self.surface, PAD, r.center, self.tile // 6, 1)
+# ------------------------------------------------------- small shared stamps
 
-        self.tile, self.ox, self.oy = old_tile, old_ox, old_oy
+@S.cached
+def _covered(s, red):
+    """Badge on a box that sits on a goal of the other colour."""
+    c = Canvas(s, s, base=CREAM)
+    c.circle(theme.RED if red else theme.TEAL, s / 2.0, s / 2.0, s * .48)
+    c.circle(CREAM, s / 2.0, s / 2.0, s * .41)
+    out = c.done()
+    img = pygame.transform.smoothscale(S.goal(s * 2, red), (
+        int(s * .74), int(s * .74 * S.SQUASH)))
+    out.blit(img, img.get_rect(center=(s // 2, s // 2)))
+    return out
 
-    # -------------------------------------------------------------- main
 
-    def draw(self, board, st, hint=None, dead_cells=None, show_dead=False):
-        sx = 0
-        if self.shake > 0:
-            sx = int(2 * math.sin(self.shake * 0.7))
-        base_ox = self.ox
-        self.ox += sx
+@S.cached
+def S_motif(t, color, kind):
+    """Little cut-out on top of a wall block."""
+    c = Canvas(t, t, base=color)
+    m = t / 2.0
+    if kind == 0:
+        for k in range(4):
+            c.petal(color, m, m, math.pi / 4 + k * math.pi / 2, t * .17,
+                    t * .11)
+    elif kind == 1:
+        for dx in (-.13, 0, .13):
+            c.circle(color, m + dx * t, m, t * .035)
+    else:
+        c.arc(color, m, m + t * .05, t * .12, math.pi, 2 * math.pi, t * .035)
+        c.arc(color, m, m + t * .05, t * .05, math.pi, 2 * math.pi, t * .03)
+    return S.squashed(c.done())
 
-        W = board.width
-        for y in range(board.height):
-            for x in range(W):
-                i = y * W + x
-                r = self.cell_rect(x, y)
-                if i in board.walls and i not in st.blasted:
-                    pygame.draw.rect(self.surface, WALL, r)
-                    continue
-                if i in st.pits:
-                    self._pit(r, i in st.half, i in board.deep)
-                    continue
-                if i in board.ice:
-                    self._ice(r)
-                else:
-                    self._floor(r)
 
-                if i in board.doors:
-                    if board.is_open_door(st):
-                        pygame.draw.rect(self.surface, DOOR, r, 2)
-                    else:
-                        pygame.draw.rect(self.surface, DOOR, r.inflate(
-                            -max(2, self.tile // 8), 0))
-                elif i in board.plates:
-                    on = (i in st.boxes or i == st.player or i == st.echo)
-                    pygame.draw.rect(self.surface,
-                                     PLATE_ON if on else PLATE,
-                                     r.inflate(-max(4, self.tile // 5),
-                                               -max(4, self.tile // 5)),
-                                     border_radius=3)
-                elif i in board.portals:
-                    col = PORTAL_A if board.portals[i] > i else PORTAL_B
-                    pygame.draw.circle(self.surface, col, r.center,
-                                       self.tile // 3, 3)
-                elif i in board.echo_pads:
-                    pygame.draw.circle(self.surface, PAD, r.center,
-                                       self.tile // 3, 2)
-                    pygame.draw.circle(self.surface, PAD, r.center,
-                                       self.tile // 6, 1)
+@S.cached
+def _oval_shadow(w, alpha):
+    h = max(4, int(w * .42))
+    c = Canvas(w, h, ss=2, base=(40, 20, 36))
+    for k in range(6):
+        u = 1 - k / 6.0
+        c.ellipse((40, 20, 36, int(alpha * (1 - u * u * .92))),
+                  w / 2.0, h / 2.0, w * .5 * u, h * .5 * u)
+    return c.done()
 
-                if i in board.goals and i not in st.boxes:
-                    pygame.draw.circle(self.surface, GOAL_RING, r.center,
-                                       max(3, self.tile // 7))
 
-                if show_dead and dead_cells and i in dead_cells:
-                    s = pygame.Surface((r.width, r.height), pygame.SRCALPHA)
-                    s.fill((DEAD_CELL[0], DEAD_CELL[1], DEAD_CELL[2], 70))
-                    self.surface.blit(s, r.topleft)
+@S.cached
+def _wash(w, h, color, alpha):
+    s = pygame.Surface((w, h), pygame.SRCALPHA)
+    s.fill(tuple(color) + (alpha,))
+    return s
 
-        if hint:
-            for i in hint.get('cells', ()):
-                r = self.cell_rect(*board.xy(i))
-                pygame.draw.rect(self.surface, HINT, r, 3, border_radius=4)
 
+@S.cached
+def _frame(w, h, color, alpha):
+    c = Canvas(w, h, ss=2, base=color)
+    c.rect(tuple(color) + (alpha,), 1, 1, w - 2, h - 2, w * .16,
+           max(2, w * .06))
+    return c.done()
+
+
+@S.cached
+def _aim(t, d):
+    """Big arrow shown on cells an armed item can be used toward."""
+    s = int(t * .8)
+    c = Canvas(s, s, base=CREAM)
+    m = s / 2.0
+    a = (-math.pi / 2, math.pi / 2, math.pi, 0)[d]
+    ca, sa = math.cos(a), math.sin(a)
+    pts = [(.40, 0), (.02, -.34), (.02, -.13), (-.34, -.13), (-.34, .13),
+           (.02, .13), (.02, .34)]
+    c.poly((238, 120, 40), [(m + (x * ca - y * sa) * s,
+                             m + (x * sa + y * ca) * s) for x, y in pts])
+    return bordered(c.done(), max(1, s * .04))
+
+
+# --------------------------------------------------------------- thumbnails
+
+_thumbs = {}
+
+
+def thumbnail(board, w, h, dim=False):
+    """The level's silhouette as a small paper cut-out."""
+    key = (board.chapter, board.index, w, h, dim)
+    if key in _thumbs:
+        return _thumbs[key]
+    th = theme.of(board.chapter)
+    cols, rows = board.width - 2, board.height - 2
+    t = min((w - 26) / float(cols), (h - 26) / float(rows))
+    ox = (w - t * board.width) / 2.0
+    oy = (h - t * board.height) / 2.0
+
+    def rects(cells, grow=0.0):
+        return [(ox + (i % board.width) * t - grow,
+                 oy + (i // board.width) * t - grow, t + 2 * grow,
+                 t + 2 * grow) for i in cells]
+
+    solid = board.walls - board.void
+    wall, floor = th.wall, th.floor[0]
+    rim = th.rims[2]
+    if dim:
+        wall, floor, rim = (mix(c, (150, 140, 140), .6)
+                            for c in (wall, floor, rim))
+    out = pygame.Surface((w, h), pygame.SRCALPHA)
+    body = solid | board.floor_cells
+    sheet = blob((w, h), rects(body, 3), rim, t * .4, 3)
+    out.fill(tuple(rim) + (0,))
+    out.blit(blurred(silhouette(sheet, (30, 16, 30), 110), 3), (2, 4))
+    out.blit(sheet, (0, 0))
+    out.blit(blob((w, h), rects(solid), wall, t * .3, 3), (0, 0))
+    out.blit(blob((w, h), rects(board.floor_cells), floor, t * .2, 3), (0, 0))
+    if not dim:
+        c = Canvas(w, h, base=floor)
+        st = board.start_state
+
+        def mid(i):
+            x, y = board.xy(i)
+            return ox + (x + .5) * t, oy + (y + .5) * t
+
+        spots = [(board.ice, (170, 214, 234)), (st.pits, (84, 60, 72)),
+                 (board.thin, (250, 220, 140)),
+                 (board.wind, (130, 200, 140)), (board.plates, (232, 170, 90)),
+                 (board.doors, (186, 52, 54)),
+                 (board.portals, theme.PORTALS[0]),
+                 (board.echo_pads, (58, 132, 146))]
+        for cells, col in spots:
+            for i in cells:
+                x, y = mid(i)
+                c.rect(col, x - t * .42, y - t * .42, t * .84, t * .84,
+                       t * .2)
+        for i in board.goals:
+            col = theme.RED if i in board.red_goals else theme.TEAL
+            c.circle(col, mid(i)[0], mid(i)[1], t * .24, max(1, t * .12))
         for i in st.boxes:
-            cell = board.xy(i)
-            pos = self._moving('box', cell)
-            cx, cy = self.px(*pos) if pos else self.px(*cell)
-            self._box(cx, cy, i in board.goals)
-
-        if st.echo >= 0:
-            cell = board.xy(st.echo)
-            pos = self._moving('echo', cell)
-            cx, cy = self.px(*pos) if pos else self.px(*cell)
-            self._player(cx, cy, alpha=102)
-
-        cell = board.xy(st.player)
-        pos = self._moving('player', cell)
-        cx, cy = self.px(*pos) if pos else self.px(*cell)
-        self._player(cx, cy)
-
-        self.ox = base_ox
+            col = theme.RED if i in st.red else theme.TEAL
+            x, y = mid(i)
+            c.rect(col, x - t * .34, y - t * .34, t * .68, t * .68, t * .14)
+        for i, col in ((st.player, theme.AMBER), (st.twin, theme.INDIGO)):
+            if i >= 0:
+                c.circle(col, mid(i)[0], mid(i)[1], t * .34)
+        out.blit(c.done(), (0, 0))
+    _thumbs[key] = out
+    return out

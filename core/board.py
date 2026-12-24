@@ -5,7 +5,7 @@ Board / State  --  the data foundation of FANGCUN.
 Design notes
 ------------
 * Coordinates are flat integers: idx = y * width + x.
-  Every level is guaranteed to be surrounded by a solid wall ring, so
+  Every level is guaranteed to be surrounded by a solid ring, so
   LEFT/RIGHT (+-1) can never wrap across a row.  This removes all
   boundary checks from the hot path.
 * ``State`` is an immutable value object.  It is hashable, so the same
@@ -18,46 +18,50 @@ Design notes
 
 from collections import namedtuple
 
-# ---------------------------------------------------------------- tiles
-
-FLOOR = ' '
-WALL = '#'
-GOAL = '.'
-PIT = 'o'          # shallow pit: one box fills it
-DEEP = 'O'         # deep pit: needs two boxes
-ICE = '~'
-PLATE = 'p'
-DOOR = '|'
-ECHO_PAD = 'E'
-PORTAL_A = '1'
-PORTAL_B = '2'
-
-# entities placed on top of tiles (parsed out of the map text)
-BOX = '$'
-BOX_ON_GOAL = '*'
-PLAYER = '@'
-PLAYER_ON_GOAL = '+'
-
 # ---------------------------------------------------------------- moves
 
 UP, DOWN, LEFT, RIGHT = 0, 1, 2, 3
+DIRS = (UP, DOWN, LEFT, RIGHT)
 DIR_NAMES = ('U', 'D', 'L', 'R')
 DIR_FROM_NAME = {'U': UP, 'D': DOWN, 'L': LEFT, 'R': RIGHT}
+
+
+def opposite(d):
+    """UP<->DOWN, LEFT<->RIGHT."""
+    return d ^ 1
+
+
+def mirrored(d):
+    """What the mirror twin does when the player moves in direction d."""
+    return d ^ 1 if d >= LEFT else d
+
+
+# ---------------------------------------------------------------- items
+# Order is part of the save/solution format: append, never reorder.
+
+PULL, BOMB, ANCHOR, SWAP = 0, 1, 2, 3
+ITEM_KEYS = ('pull', 'bomb', 'anchor', 'swap')
+NO_ITEMS = (0, 0, 0, 0)
 
 
 class Board(object):
     """Static level geometry.  Never changes during play."""
 
-    __slots__ = ('width', 'height', 'walls', 'goals', 'pits', 'deep',
-                 'ice', 'plates', 'doors', 'echo_pads', 'portals',
-                 'start_state', 'name', 'chapter', 'index', 'par',
-                 'items0', 'echo_limit', 'deltas', 'floor_cells')
+    __slots__ = ('width', 'height', 'walls', 'void', 'frame', 'goals',
+                 'red_goals', 'pits', 'deep', 'ice', 'plates', 'doors',
+                 'echo_pads', 'portals', 'wind', 'thin', 'loot',
+                 'start_state', 'name', 'name_en', 'chapter', 'index',
+                 'par', 'items0', 'echo_limit', 'tip', 'solution',
+                 'deltas', 'floor_cells')
 
     def __init__(self, width, height):
         self.width = width
         self.height = height
-        self.walls = frozenset()
-        self.goals = frozenset()
+        self.walls = frozenset()      # everything solid, void included
+        self.void = frozenset()       # solid cells outside the silhouette
+        self.frame = frozenset()      # walls touching the void: uncuttable
+        self.goals = frozenset()      # every goal, whatever its colour
+        self.red_goals = frozenset()  # the subset that wants a red box
         self.pits = frozenset()       # shallow pits (initial)
         self.deep = frozenset()       # deep pits (initial)
         self.ice = frozenset()
@@ -65,13 +69,19 @@ class Board(object):
         self.doors = frozenset()
         self.echo_pads = frozenset()
         self.portals = {}             # idx -> paired idx (bidirectional)
+        self.wind = {}                # idx -> direction it blows
+        self.thin = frozenset()       # tissue floor (initial)
+        self.loot = {}                # idx -> item slot lying on the floor
         self.start_state = None
         self.name = ''
+        self.name_en = ''
         self.chapter = 0
         self.index = 0
         self.par = 0
-        self.items0 = (0, 0, 0)       # pull, bomb, anchor
+        self.items0 = NO_ITEMS
         self.echo_limit = 0
+        self.tip = ''
+        self.solution = ()            # recorded optimal line, may be empty
         self.deltas = (-width, width, -1, 1)
         self.floor_cells = frozenset()
 
@@ -87,23 +97,24 @@ class Board(object):
         return idx + self.deltas[direction]
 
     def is_wall(self, idx, st):
-        """A cell blocks movement if it is a wall (and not blasted away)."""
+        """A cell blocks movement if it is a wall (and not cut away)."""
         if idx in self.walls:
             return idx not in st.blasted
         return False
 
     def is_open_door(self, st):
-        """Doors open while any plate carries a box, the player or the echo."""
+        """Doors open while any plate carries a box or a body."""
         if not self.plates:
             return True
         for p in self.plates:
-            if p in st.boxes or p == st.player or p == st.echo:
+            if (p in st.boxes or p == st.player or p == st.echo
+                    or p == st.twin):
                 return True
         return False
 
     def blocked(self, idx, st):
-        """Terrain-level block test (walls, closed doors, unfilled pits are
-        handled separately because boxes may enter pits)."""
+        """Terrain-level block test (walls and closed doors; open pits are
+        handled separately because boxes may enter them)."""
         if self.is_wall(idx, st):
             return True
         if idx in self.doors and not self.is_open_door(st):
@@ -115,52 +126,63 @@ class Board(object):
 
 _StateBase = namedtuple(
     'State',
-    ['player', 'boxes', 'pits', 'half', 'blasted',
-     'items', 'anchor', 'echo', 'equeue', 'rec', 'rec_mark'])
+    ['player', 'boxes', 'red', 'pits', 'half', 'thin', 'blasted',
+     'items', 'loot', 'anchor', 'twin', 'echo', 'equeue', 'rec'])
 
 
 class State(_StateBase):
     """Immutable dynamic state.
 
     player   : int index
-    boxes    : frozenset of int
-    pits     : frozenset of int  -- cells that are still open pits
+    boxes    : frozenset of int  -- every box, whatever its colour
+    red      : frozenset of int  -- the subset of boxes that are red
+    pits     : frozenset of int  -- cells that are open pits right now
     half     : frozenset of int  -- deep pits already half filled
-    blasted  : frozenset of int  -- walls destroyed by bombs
-    items    : (pull, bomb, anchor) remaining
-    anchor   : int index or -1
+    thin     : frozenset of int  -- tissue cells that have not torn yet
+    blasted  : frozenset of int  -- walls removed by scissors
+    items    : (pull, bomb, anchor, swap) in hand
+    loot     : frozenset of int  -- cells whose item is still on the floor
+    anchor   : int index or -1   -- where the pin is stuck
+    twin     : int index or -1   -- the mirror twin
     echo     : int index or -1   -- the echo body, -1 when absent
     equeue   : tuple of remaining directions for the echo body
     rec      : tuple of recorded directions, or None when not recording
-    rec_mark : history length when recording began (-1 when idle)
     """
 
     __slots__ = ()
 
     def is_won(self, board):
+        """Every goal carries a box of its own colour."""
         if not board.goals:
             return False
         for g in board.goals:
             if g not in self.boxes:
                 return False
+            if (g in board.red_goals) != (g in self.red):
+                return False
         return True
 
-    # a compact key that ignores fields irrelevant to search when unused
     def key(self):
-        return (self.player, self.boxes, self.pits, self.half,
-                self.blasted, self.items, self.echo, self.equeue, self.rec)
+        """Search key.  Every field can change what is reachable, so the
+        state is its own key -- a hand-picked subset is exactly how the
+        previous version came to ignore the anchor."""
+        return self
 
 
-def make_state(player, boxes, pits, deep, items, echo_limit):
+def make_state(player, boxes, red=(), pits=(), deep=(), thin=(),
+               items=NO_ITEMS, loot=(), twin=-1):
     """Build the initial state for a board."""
     return State(player=player,
                  boxes=frozenset(boxes),
+                 red=frozenset(red),
                  pits=frozenset(pits) | frozenset(deep),
                  half=frozenset(),
+                 thin=frozenset(thin),
                  blasted=frozenset(),
                  items=tuple(items),
+                 loot=frozenset(loot),
                  anchor=-1,
+                 twin=twin,
                  echo=-1,
                  equeue=(),
-                 rec=None,
-                 rec_mark=-1)
+                 rec=None)

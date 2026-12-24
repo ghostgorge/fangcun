@@ -4,375 +4,452 @@ rules.py  --  the single arbiter of movement.
 
 ARCHITECTURAL CONSTRAINT (do not violate)
 -----------------------------------------
-Every entity that can move -- the player, a pushed box, the echo body,
-anything sliding on ice, anything coming out of a portal -- resolves its
-motion through the functions in this module.  There is exactly one place
-where "can this thing go there" is decided.
+Every entity that can move -- the player, a pushed box, the mirror twin,
+the echo body, anything sliding on ice or carried by a pinwheel, anything
+coming out of a portal -- resolves its motion through the functions in this
+module.  There is exactly one place where "can this thing go there" is
+decided.
 
-The reason is combinatorial: ice x portal x pit x door x echo is 32
-interaction pairs.  With a single arbiter they are 32 code paths through
-one function.  With per-mechanic movement code they are 32 opportunities
-for the solver and the renderer to disagree about what happened, and that
-class of bug is effectively undebuggable once levels are built on top.
+The reason is combinatorial: ice x portal x wind x pit x tissue x door x
+echo x twin is hundreds of interaction pairs.  With a single arbiter they
+are code paths through one function.  With per-mechanic movement code they
+are opportunities for the solver and the renderer to disagree about what
+happened, and that class of bug is effectively undebuggable once levels are
+built on top.
 
 All functions here are pure: they take a State and return a new State (or
 None if the action is illegal).  Nothing is mutated in place.
+
+``trace``, where accepted, is an optional list that receives what moved and
+along which cells, as (who, start, path) with path entries (cell, how) and
+how one of 'step', 'warp', 'fall'.  It exists so that the renderer replays
+the engine's own account instead of re-deriving a second one; it never
+influences the result.
 """
 
-from .board import State, UP, DOWN, LEFT, RIGHT
+from .board import (DIRS, PULL, BOMB, ANCHOR, SWAP, ITEM_KEYS,
+                    opposite, mirrored)
 
-SLIDE_GUARD = 400          # hard cap on any chain, prevents infinite loops
+BODIES = ('player', 'twin', 'echo')   # also the names of the State fields
 
 
 # ------------------------------------------------------------------ util
 
-def _occupied_by_actor(st, idx, actor):
-    """Is the cell taken by a *moving* body other than the one asking?"""
-    if actor != 'player' and st.player == idx:
+def _body_at(st, idx, mover):
+    """Is the cell taken by a walking body other than the one asking?"""
+    if st.player == idx and mover != 'player':
         return True
-    if actor != 'echo' and st.echo == idx and st.echo >= 0:
+    if st.twin == idx and mover != 'twin':
+        return True
+    if st.echo == idx and mover != 'echo':
         return True
     return False
 
 
-def _portal_out(board, st, idx, boxes, actor):
+def _portal_out(board, st, idx, boxes, mover):
     """If idx is a portal mouth, return the exit cell, else idx itself.
 
     Returns None when the exit is obstructed -- the caller treats that as
-    'the portal refuses entry' and stops the body at the mouth.
+    'the portal refuses entry' and rests the body in the mouth.
     """
     dest = board.portals.get(idx)
     if dest is None:
         return idx
-    if board.blocked(dest, st):
+    if board.blocked(dest, st) or dest in boxes:
         return None
-    if dest in boxes:
-        return None
-    if _occupied_by_actor(st, dest, actor):
+    if _body_at(st, dest, mover):
         return None
     return dest
 
 
-# ------------------------------------------------------------- box slide
+def _headwind(board, idx, direction):
+    """A pinwheel cannot be entered from the side it blows toward."""
+    w = board.wind.get(idx)
+    return w is not None and w == opposite(direction)
 
-def _move_box(board, st, start, direction, boxes):
-    """Resolve a box entering ``start``+dir and any ice chain that follows.
 
-    Returns (final_pos, pits, half) where final_pos is None when the box
-    fell into a pit and ceased to exist.  Returns None when the box cannot
-    move at all (caller must reject the push).
+# ----------------------------------------------------------------- glide
+
+FELL = -1
+
+
+def _glide(board, st, start, direction, boxes, mover, momentum=False,
+           path=None):
+    """Carry one thing from ``start`` until it comes to rest.
+
+    This is the only motion loop in the game.  A step is always taken (or
+    refused); after it the thing keeps going only if it stands on ice
+    (same direction) or on a pinwheel (the pinwheel's direction).
+
+    ``momentum`` means the thing has already arrived at ``start`` this turn
+    -- a pusher that stepped into the box's old cell -- so failing to go
+    further is a rest, not an illegal move.
+
+    Returns (cell, pits, half), with cell == FELL when a box dropped into a
+    pit, or None when the thing could not move at all.
     """
-    pits = st.pits
-    half = st.half
+    pits, half = st.pits, st.half
+    is_box = mover == 'box'
     pos = start
-    moved = False
-    guard = 0
+    moved = momentum
+    seen = set()
 
-    while guard < SLIDE_GUARD:
-        guard += 1
-        nxt = board.step(pos, direction)
-
-        # terrain refusal
-        if board.blocked(nxt, st):
+    while True:
+        nxt = pos + board.deltas[direction]
+        if board.blocked(nxt, st) or nxt in boxes:
             break
-        if nxt in boxes:
+        if _body_at(st, nxt, mover) or _headwind(board, nxt, direction):
             break
-        if _occupied_by_actor(st, nxt, 'box'):
-            break
-
-        # a pit swallows the box
         if nxt in pits:
+            if not is_box:
+                break                          # walkers stop at the brink
             if nxt in board.deep and nxt not in half:
-                half = half | {nxt}          # deep pit, first box
+                half = half | {nxt}            # deep pit, first box
             else:
-                pits = pits - {nxt}          # filled level with the floor
+                pits = pits - {nxt}            # filled level with the floor
                 half = half - {nxt}
-            return (None, pits, half)
+            if path is not None:
+                path.append((nxt, 'fall'))
+            return FELL, pits, half
 
         pos = nxt
         moved = True
-
-        # portals relocate the box, motion continues from the exit
-        out = _portal_out(board, st, pos, boxes, 'box')
+        if path is not None:
+            path.append((pos, 'step'))
+        out = _portal_out(board, st, pos, boxes, mover)
         if out is None:
-            break                            # exit blocked: rest in the mouth
+            break                              # exit blocked: rest in mouth
+        if out != pos and path is not None:
+            path.append((out, 'warp'))
         pos = out
 
-        # only ice keeps a body moving
-        if pos not in board.ice:
+        if pos in board.wind:
+            direction = board.wind[pos]
+        elif pos not in board.ice:
             break
+        if (pos, direction) in seen:
+            break                              # a ring of pinwheels
+        seen.add((pos, direction))
 
     if not moved:
         return None
-    return (pos, pits, half)
-
-
-# ---------------------------------------------------------- player slide
-
-def _move_body(board, st, start, direction, boxes, actor):
-    """Resolve a walking body (player or echo) plus its ice chain.
-
-    A walking body never enters an open pit -- it stops in front of one.
-    Returns the final cell, or None when it could not move at all.
-    """
-    pos = start
-    moved = False
-    guard = 0
-
-    while guard < SLIDE_GUARD:
-        guard += 1
-        nxt = board.step(pos, direction)
-
-        if board.blocked(nxt, st):
-            break
-        if nxt in boxes:
-            break
-        if nxt in st.pits:
-            break
-        if _occupied_by_actor(st, nxt, actor):
-            break
-
-        pos = nxt
-        moved = True
-
-        out = _portal_out(board, st, pos, boxes, actor)
-        if out is None:
-            break
-        pos = out
-
-        if pos not in board.ice:
-            break
-
-    if not moved:
-        return None
-    return pos
+    return pos, pits, half
 
 
 # ------------------------------------------------------------- main move
 
-def try_move(board, st, direction, actor='player'):
-    """Attempt one step.  Returns a new State, or None if illegal.
+def try_move(board, st, direction, actor='player', trace=None):
+    """One body takes one step.  Returns a new State, or None if illegal.
 
-    This does NOT advance the echo body -- see step_game.
+    Resolves this body only -- see step_game for a whole turn.
     """
-    origin = st.player if actor == 'player' else st.echo
+    origin = getattr(st, actor)
     if origin < 0:
         return None
+    ahead = origin + board.deltas[direction]
+    path = None if trace is None else []
 
-    boxes = st.boxes
-    ahead = board.step(origin, direction)
-
-    # ---- pushing a box -------------------------------------------------
-    if ahead in boxes:
-        rest = boxes - {ahead}
-        res = _move_box(board, st, ahead, direction, rest)
+    if ahead not in st.boxes:
+        res = _glide(board, st, origin, direction, st.boxes, actor,
+                     path=path)
         if res is None:
             return None
-        dest, pits, half = res
-        new_boxes = rest if dest is None else (rest | {dest})
+        if trace is not None:
+            trace.append((actor, origin, path))
+        return st._replace(**{actor: res[0]})
 
-        # the pusher always advances exactly one cell into the vacated spot,
-        # then continues sliding if that cell is ice
-        landing = ahead
-        if landing in board.ice:
-            slid = _move_body(board, st, landing, direction, new_boxes, actor)
-            if slid is not None:
-                landing = slid
-        out = _portal_out(board, st, landing, new_boxes, actor)
-        if out is not None:
-            landing = out
-
-        if actor == 'player':
-            return st._replace(player=landing, boxes=new_boxes,
-                               pits=pits, half=half)
-        return st._replace(echo=landing, boxes=new_boxes,
-                           pits=pits, half=half)
-
-    # ---- plain walk ----------------------------------------------------
-    dest = _move_body(board, st, origin, direction, boxes, actor)
-    if dest is None:
+    # ---- pushing a box -------------------------------------------------
+    if _headwind(board, ahead, direction):
+        return None                            # the pusher could not follow
+    rest = st.boxes - {ahead}
+    res = _glide(board, st, ahead, direction, rest, 'box', path=path)
+    if res is None:
         return None
-    if actor == 'player':
-        return st._replace(player=dest)
-    return st._replace(echo=dest)
+    if trace is not None:
+        trace.append(('box', ahead, path))
+        path = [(ahead, 'step')]
+        trace.append((actor, origin, path))
+    dest, pits, half = res
+    boxes, red = rest, st.red
+    if dest != FELL:
+        boxes = rest | {dest}
+    if ahead in red:
+        red = red - {ahead}
+        if dest != FELL:
+            red = red | {dest}
+    st = st._replace(boxes=boxes, red=red, pits=pits, half=half)
+
+    # The pusher follows into the vacated cell, and from there behaves like
+    # anything else that has just arrived somewhere.
+    landing = ahead
+    out = _portal_out(board, st, landing, boxes, actor)
+    if out is not None and out != landing:
+        landing = out
+        if path is not None:
+            path.append((out, 'warp'))
+    if landing in board.wind:
+        landing = _glide(board, st, landing, board.wind[landing], boxes,
+                         actor, momentum=True, path=path)[0]
+    elif landing in board.ice:
+        landing = _glide(board, st, landing, direction, boxes,
+                         actor, momentum=True, path=path)[0]
+    return st._replace(**{actor: landing})
+
+
+def _move_pair(board, st, direction, trace=None):
+    """Player and mirror twin act on the same keypress.
+
+    The turn is legal if EITHER of them moves; letting one lean on a wall
+    while the other walks is how the pair gets out of alignment, which is
+    the entire puzzle.  The player goes first, unless the twin is what is in
+    the way -- then the twin gets the chance to clear out.
+    """
+    other = mirrored(direction)
+    first = try_move(board, st, direction, 'player', trace)
+    if first is not None:
+        return try_move(board, first, other, 'twin', trace) or first
+    first = try_move(board, st, other, 'twin', trace)
+    if first is None:
+        return None
+    return try_move(board, first, direction, 'player', trace) or first
 
 
 # ----------------------------------------------------------------- items
 
+def _spend(st, slot):
+    items = list(st.items)
+    items[slot] -= 1
+    return tuple(items)
+
+
 def try_pull(board, st, direction):
-    """Grappling hook: step forward while dragging the box behind you."""
-    pull, bomb, anchor = st.items
-    if pull <= 0:
+    """Thread: step forward while dragging the box behind you."""
+    if st.items[PULL] <= 0:
         return None
-    back = board.step(st.player, direction ^ 1)   # UP<->DOWN, LEFT<->RIGHT
+    back = st.player + board.deltas[opposite(direction)]
     if back not in st.boxes:
         return None
-    front = board.step(st.player, direction)
+    front = st.player + board.deltas[direction]
     if board.blocked(front, st) or front in st.boxes or front in st.pits:
         return None
-    if _occupied_by_actor(st, front, 'player'):
+    if _body_at(st, front, 'player') or _headwind(board, front, direction):
         return None
-    new_boxes = (st.boxes - {back}) | {st.player}
-    return st._replace(player=front, boxes=new_boxes,
-                       items=(pull - 1, bomb, anchor))
+    boxes = (st.boxes - {back}) | {st.player}
+    red = st.red
+    if back in red:
+        red = (red - {back}) | {st.player}
+    return st._replace(player=front, boxes=boxes, red=red,
+                       items=_spend(st, PULL))
 
 
 def try_bomb(board, st, direction):
-    """Blow up one adjacent ordinary wall.  Border walls are immune."""
-    pull, bomb, anchor = st.items
-    if bomb <= 0:
+    """Scissors: cut away one adjacent inner wall.  The frame is immune."""
+    if st.items[BOMB] <= 0:
         return None
-    target = board.step(st.player, direction)
+    target = st.player + board.deltas[direction]
     if target not in board.walls or target in st.blasted:
         return None
-    x, y = board.xy(target)
-    if x == 0 or y == 0 or x == board.width - 1 or y == board.height - 1:
+    if target in board.void or target in board.frame:
         return None
     return st._replace(blasted=st.blasted | {target},
-                       items=(pull, bomb - 1, anchor))
+                       items=_spend(st, BOMB))
 
 
 def try_anchor(board, st):
-    """First use drops a marker, second use teleports the player back.
-
-    Deliberately does NOT move boxes -- it removes tedium (long walk-backs)
-    without touching any puzzle logic.
-    """
-    pull, bomb, anchor = st.items
+    """Pushpin: first use marks this cell, second use jumps back to it."""
     if st.anchor < 0:
-        if anchor <= 0:
+        if st.items[ANCHOR] <= 0:
             return None
         return st._replace(anchor=st.player)
-    if st.anchor == st.player:
+    if st.anchor == st.player or st.anchor in st.boxes:
         return None
-    if st.anchor in st.boxes:
+    if st.anchor in st.pits or board.blocked(st.anchor, st):
+        return None
+    if _body_at(st, st.anchor, 'player'):
         return None
     return st._replace(player=st.anchor, anchor=-1,
-                       items=(pull, bomb, max(0, anchor - 1)))
+                       items=_spend(st, ANCHOR))
+
+
+def try_swap(board, st, direction):
+    """Swap charm: trade places with the first box in line of sight.
+
+    Sight passes over pits, ice, pinwheels and portals, and is stopped by
+    walls, shut doors and other bodies.  Both sides simply appear, so
+    nothing slides afterwards.
+    """
+    if st.items[SWAP] <= 0:
+        return None
+    pos = st.player
+    while True:
+        pos += board.deltas[direction]
+        if board.blocked(pos, st) or _body_at(st, pos, 'player'):
+            return None
+        if pos in st.boxes:
+            break
+    boxes = (st.boxes - {pos}) | {st.player}
+    red = st.red
+    if pos in red:
+        red = (red - {pos}) | {st.player}
+    return st._replace(player=pos, boxes=boxes, red=red,
+                       items=_spend(st, SWAP))
 
 
 # ------------------------------------------------------------------ echo
 
-def start_recording(board, st, history_len):
-    if st.rec is not None or st.echo >= 0:
+def start_recording(board, st):
+    """Arm the recorder.  Costs nothing until something is recorded."""
+    if st.rec is not None or st.echo >= 0 or board.echo_limit <= 0:
         return None
     if st.player not in board.echo_pads:
         return None
-    if board.echo_limit <= 0:
-        return None
-    return st._replace(rec=(), rec_mark=history_len)
-
-
-def push_record(st, direction):
-    if st.rec is None:
-        return st
-    return st._replace(rec=st.rec + (direction,))
+    return st._replace(rec=())
 
 
 def finish_recording(base_state, recorded):
     """Rewind to the moment recording started and spawn the echo body.
 
-    ``base_state`` is the state captured when the pad was stepped on; the
-    echo starts exactly where the player was standing then.
+    ``base_state`` is the state captured when recording was armed; the echo
+    starts exactly where the player was standing then.
     """
     return base_state._replace(echo=base_state.player,
-                               equeue=tuple(recorded),
-                               rec=None,
-                               rec_mark=-1)
+                               equeue=tuple(recorded), rec=None)
 
 
-def advance_echo(board, st):
+def echo_sequences(board, st):
+    """Every recording the player could really make from here.
+
+    A recording is made by walking, so a direction that bumps into a wall
+    never gets on tape.  Enumerating raw 4**n sequences instead would let
+    the solver use tapes no player can produce, and publish a par nobody can
+    reach.
+    """
+    armed = start_recording(board, st)
+    if armed is None:
+        return []
+    out = []
+    frontier = [armed]
+    while frontier:
+        grown = []
+        for cur in frontier:
+            for d in DIRS:
+                nxt = step_game(board, cur, ('move', d))
+                if nxt is not None:
+                    out.append(nxt.rec)
+                    if len(nxt.rec) < board.echo_limit:
+                        grown.append(nxt)
+        frontier = grown
+    return out
+
+
+def advance_echo(board, st, trace=None):
     """Play back one recorded action for the echo body.
 
-    A blocked replay still consumes the action: the echo is a recording,
-    not an agent.  When the queue empties the echo dissolves.
+    A blocked replay still consumes the action: the echo is a recording, not
+    an agent.  It does NOT vanish when the queue empties -- a body that
+    dissolved on the last frame could never hold a plate down, which would
+    kill the best combination in the game.
     """
     if st.echo < 0 or not st.equeue:
         return st
-    direction = st.equeue[0]
-    rest = st.equeue[1:]
-    moved = try_move(board, st, direction, actor='echo')
-    if moved is None:
-        moved = st
-    # The echo does NOT vanish when its queue empties -- it stays put.
-    # A body that dissolved on the last frame could never hold a pressure
-    # plate down, which would kill the single best combination in the game
-    # (echo stands on the plate, player walks through the opened door).
-    # Staying also keeps it as an obstacle, which is half its puzzle value.
-    return moved._replace(equeue=rest)
+    moved = try_move(board, st, st.equeue[0], 'echo', trace) or st
+    return moved._replace(equeue=st.equeue[1:])
 
 
 # -------------------------------------------------------------- top step
 
-def step_game(board, st, action, history_len=0):
-    """Apply one player action and let the echo follow.
+def _settle(board, before, st):
+    """End of turn: tissue tears where someone left, items get picked up.
+
+    Tearing looks at the turn as a whole, so a player following a box over
+    tissue keeps the cell alive until the player leaves it too.
+    """
+    if st.thin:
+        torn = [c for c in st.thin
+                if (c in before.boxes or c == before.player
+                    or c == before.twin or c == before.echo)
+                and not (c in st.boxes or c == st.player
+                         or c == st.twin or c == st.echo)]
+        if torn:
+            st = st._replace(thin=st.thin.difference(torn),
+                             pits=st.pits.union(torn))
+    if st.player in st.loot:
+        items = list(st.items)
+        items[board.loot[st.player]] += 1
+        st = st._replace(items=tuple(items), loot=st.loot - {st.player})
+    return st
+
+
+_ITEM_USE = {'pull': try_pull, 'bomb': try_bomb, 'swap': try_swap}
+
+
+def step_game(board, st, action, trace=None):
+    """Play one whole turn.  Returns a new State or None.
 
     action is one of:
-        ('move', d) ('pull', d) ('bomb', d) ('anchor',) ('rec',)
-    Returns a new State or None.
+        ('move', d) ('pull', d) ('bomb', d) ('swap', d) ('anchor',)
+        ('echo', seq)   -- record seq from this pad and rewind, in one go
     """
     kind = action[0]
 
     if kind == 'move':
-        nxt = try_move(board, st, action[1], 'player')
-    elif kind == 'pull':
-        nxt = try_pull(board, st, action[1])
-    elif kind == 'bomb':
-        nxt = try_bomb(board, st, action[1])
+        if st.twin >= 0:
+            nxt = _move_pair(board, st, action[1], trace)
+        else:
+            nxt = try_move(board, st, action[1], 'player', trace)
+        if nxt is not None and nxt.rec is not None:
+            if len(nxt.rec) >= board.echo_limit:
+                return None
+            nxt = nxt._replace(rec=nxt.rec + (action[1],))
+    elif kind == 'echo':
+        armed = start_recording(board, st)
+        if armed is None or not action[1]:
+            return None
+        cur = armed
+        for d in action[1]:
+            cur = step_game(board, cur, ('move', d))
+            if cur is None:
+                return None
+        return finish_recording(st, action[1])
+    elif st.rec is not None:
+        return None                 # the tape only records footsteps
     elif kind == 'anchor':
         nxt = try_anchor(board, st)
-    elif kind == 'rec':
-        return start_recording(board, st, history_len)
-    elif kind == 'echo':
-        # Macro form used by the solver and by replay.  Recording rewinds the
-        # world to the moment the pad was touched, so its NET effect is
-        # exactly 'an echo sequence now exists' -- the interactive record /
-        # rewind flow and this macro are equivalent by construction.
-        if st.echo >= 0:
-            return None
-        # ``rec == ()`` means the recorder was just armed by stepping on the
-        # pad and nothing has been recorded yet -- so the current state IS
-        # the rewind target, and installing the echo here is exactly what
-        # ending an empty recording would produce.  Anything already
-        # recorded is a different situation and the macro refuses it.
-        if st.rec not in (None, ()):
-            return None
-        if st.player not in board.echo_pads:
-            return None
-        seq = tuple(action[1])
-        if not seq or len(seq) > board.echo_limit:
-            return None
-        return st._replace(echo=st.player, equeue=seq,
-                           rec=None, rec_mark=-1)
+    elif kind in _ITEM_USE:
+        nxt = _ITEM_USE[kind](board, st, action[1])
     else:
         return None
 
     if nxt is None:
         return None
-
-    if nxt.rec is not None and kind == 'move':
-        nxt = push_record(nxt, action[1])
-        if len(nxt.rec) > board.echo_limit:
-            return None
-
-    nxt = advance_echo(board, nxt)
-    return nxt
+    return _settle(board, st, advance_echo(board, nxt, trace))
 
 
-def legal_actions(board, st, with_items=True):
-    """Enumerate every action that changes the state -- solver front door."""
+def action_cost(action):
+    """Moves shown on the counter.  Recording costs what was walked."""
+    return len(action[1]) if action[0] == 'echo' else 1
+
+
+def line_cost(actions):
+    return sum(action_cost(a) for a in actions)
+
+
+def legal_actions(board, st):
+    """Every (action, next_state) from here, echo recordings excluded."""
     out = []
-    for d in (UP, DOWN, LEFT, RIGHT):
-        if try_move(board, st, d, 'player') is not None:
-            out.append(('move', d))
-    if with_items:
-        pull, bomb, anchor = st.items
-        if pull > 0:
-            for d in (UP, DOWN, LEFT, RIGHT):
-                if try_pull(board, st, d) is not None:
-                    out.append(('pull', d))
-        if bomb > 0:
-            for d in (UP, DOWN, LEFT, RIGHT):
-                if try_bomb(board, st, d) is not None:
-                    out.append(('bomb', d))
+    for d in DIRS:
+        nxt = step_game(board, st, ('move', d))
+        if nxt is not None:
+            out.append((('move', d), nxt))
+    if any(st.items) or st.anchor >= 0:
+        for slot in (PULL, BOMB, SWAP):
+            if st.items[slot] > 0:
+                for d in DIRS:
+                    act = (ITEM_KEYS[slot], d)
+                    nxt = step_game(board, st, act)
+                    if nxt is not None:
+                        out.append((act, nxt))
+        nxt = step_game(board, st, ('anchor',))
+        if nxt is not None:
+            out.append((('anchor',), nxt))
     return out
