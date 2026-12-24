@@ -29,10 +29,8 @@ if PARENT not in sys.path:
 
 def log_path():
     try:
-        folder = os.path.join(os.path.expanduser('~'), '.fangcun')
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        return os.path.join(folder, 'startup.log')
+        from fangcun.ui.device import folder
+        return os.path.join(folder(), 'startup.log')
     except Exception:
         return os.path.join(os.path.abspath('.'), 'fangcun_startup.log')
 
@@ -63,6 +61,12 @@ def popup(title, body):
 def main():
     note('--- start, python %s, frozen=%s'
          % (sys.version.split()[0], getattr(sys, 'frozen', False)))
+    from fangcun.ui.device import PHONE
+    if PHONE:                      # sideways only; back is a key like others
+        os.environ.setdefault('SDL_IOS_ORIENTATIONS',
+                              'LandscapeLeft LandscapeRight')
+        os.environ.setdefault('SDL_ANDROID_TRAP_BACK_BUTTON', '1')
+        os.environ.setdefault('SDL_IOS_HIDE_HOME_INDICATOR', '2')
     import pygame
     note('pygame %s' % pygame.version.ver)
     pygame.mixer.pre_init(44100, -16, 2, 512)     # small buffer: no lag
@@ -74,8 +78,9 @@ def main():
 
     try:
         # logical size stays W x H, the window scales freely
-        screen = pygame.display.set_mode((W, H),
-                                         pygame.SCALED | pygame.RESIZABLE)
+        screen = pygame.display.set_mode(
+            (W, H), pygame.SCALED | (pygame.FULLSCREEN if PHONE
+                                     else pygame.RESIZABLE))
     except pygame.error as exc:
         note('scaled display refused: %s' % exc)
         screen = pygame.display.set_mode((W, H))

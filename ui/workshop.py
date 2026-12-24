@@ -202,7 +202,7 @@ class Workshop(object):
             self.sheet = sheet
             self.past, self.ahead = [], []
             self.stroke = self.table_img = None
-            self.typing = False
+            self.end_typing()
         self.go('edit', ready)
 
     def play_sheet(self, sheet, origin):
@@ -443,7 +443,7 @@ class Workshop(object):
 
     def start_stroke(self, cell, tool):
         """Mouse down on the table."""
-        self.typing = False
+        self.end_typing()
         self.remember()
         self.stroke = [tool, set(), False]
         if tool == '>' and self.sheet.cells[cell] in shop.TURN:
@@ -476,8 +476,7 @@ class Workshop(object):
         if button == 1:
             for rect, fn in reversed(self.hot):
                 if rect.collidepoint(pos):
-                    if self.typing:
-                        self.typing = False
+                    self.end_typing()
                     self.snd.play('click')
                     fn()
                     return
@@ -487,7 +486,7 @@ class Workshop(object):
                     fn()
                     return
         if cell is None:
-            self.typing = False
+            self.end_typing()
             return
         if button in (1, 3):
             self.start_stroke(cell, TOOLS[self.tool][0] if button == 1
@@ -509,7 +508,7 @@ class Workshop(object):
 
     def leave_edit(self):
         self.stop_task()
-        self.typing = False
+        self.end_typing()
         self.drawer.save()
         self.go('mine')
 
@@ -519,6 +518,13 @@ class Workshop(object):
             self.composing = ''
             self.sheet.name = (self.sheet.name + ''.join(
                 ch for ch in text if ch.isprintable()))[:NAME_LIMIT]
+
+    def end_typing(self):
+        """Also sends the keyboard of a phone away, and gives the letters
+        back to the game where an input method had them."""
+        if self.typing:
+            self.typing, self.composing = False, ''
+            pygame.key.stop_text_input()
 
     def start_typing(self):
         self.typing = True
@@ -536,7 +542,7 @@ class Workshop(object):
                 self.sheet.name = self.sheet.name[:-1]
             elif ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER,
                             pygame.K_ESCAPE, pygame.K_TAB):
-                self.typing = False
+                self.end_typing()
             return
         move = {pygame.K_LEFT: (-1, 0), pygame.K_RIGHT: (1, 0),
                 pygame.K_UP: (0, -1), pygame.K_DOWN: (0, 1)}.get(ev.key)

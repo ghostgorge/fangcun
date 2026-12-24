@@ -38,6 +38,7 @@ from ..levels.loader import (load_file, format_solution, parse_solution,
                              fingerprint, LevelError)
 from ..solver.deadlock import DeadlockTable
 from ..solver.search import Solver
+from . import device
 from . import fonts
 from . import lessons
 from . import sprites as S
@@ -53,6 +54,8 @@ from .workshop import Workshop
 
 KEY_DELAY = 250
 KEY_REPEAT = 105
+HOLD_DELAY = 330                 # a finger that rests after a swipe walks on
+SWIPE = 34                       # how far it has to go to mean a direction
 CHEAT_GAP = 400
 WALK_MS = 95                  # pace of click-to-walk
 LIBRARY = 4                   # how scores are filed: 4 = by fingerprint
@@ -100,19 +103,8 @@ def grade_of(rating):
 
 # ------------------------------------------------------------------- save
 
-def save_folder():
-    base = os.path.expanduser('~')
-    folder = os.path.join(base, '.fangcun')
-    try:
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-    except Exception:
-        folder = os.path.abspath('.')
-    return folder
-
-
 def save_path():
-    return os.path.join(save_folder(), 'save.json')
+    return os.path.join(device.folder(), 'save.json')
 
 
 class Save(object):
@@ -211,6 +203,7 @@ class Game(Workshop):
         self.snd.warm()
         self.music = Music(self.save.data.get('music', 2), self.snd.ok)
         self.time = 0.0
+        self.kept_at = 0.0
         self.menu_i = 0
         self.chapter_i = 0
         self.level_i = 0
@@ -275,6 +268,8 @@ class Game(Workshop):
         self.repeat_key = None
         self.repeat_t = 0
         self.repeat_started = False
+        self.finger = None                 # where a touch began, or turned
+        self.swipe = None                  # direction the finger is dragging
 
     # ------------------------------------------------------------- levels
 
@@ -881,17 +876,20 @@ class Game(Workshop):
 
     # -------------------------------------------------------------- input
 
+    def knock(self):
+        """Twice in a row opens the cheats."""
+        now = pygame.time.get_ticks()
+        if now - self.last_shift < CHEAT_GAP:
+            self.cheat_open = not self.cheat_open
+            self.cheat_i = 0
+            self.last_shift = -9999
+        else:
+            self.last_shift = now
+
     def on_key(self, ev):
         if ev.key in (pygame.K_LSHIFT, pygame.K_RSHIFT):
-            if self.scene == 'edit':       # capitals are typed there
-                return
-            now = pygame.time.get_ticks()
-            if now - self.last_shift < CHEAT_GAP:
-                self.cheat_open = not self.cheat_open
-                self.cheat_i = 0
-                self.last_shift = -9999
-            else:
-                self.last_shift = now
+            if self.scene != 'edit':       # capitals are typed there
+                self.knock()
             return
         if ev.key == pygame.K_F11:
             self.toggle_fullscreen()
@@ -904,6 +902,69 @@ class Game(Workshop):
             self.on_cheat_key(ev)
             return
         getattr(self, 'on_%s_key' % self.scene)(ev)
+
+    def tap_on(self, pos):
+        """The button under a finger.  Fingers are wide, so a near miss
+        counts, for the closest one."""
+        for rect, fn in reversed(self.hot):
+            if rect.collidepoint(pos):
+                return pos
+        near = [r for r, _ in self.hot if r.inflate(28, 28).collidepoint(pos)]
+        if not near:
+            return None
+        r = min(near, key=lambda r: max(abs(pos[0] - r.centerx) - r.w / 2.0,
+                                        abs(pos[1] - r.centery) - r.h / 2.0))
+        return (int(clamp(pos[0], r.x, r.right - 1)),
+                int(clamp(pos[1], r.y, r.bottom - 1)))
+
+    def on_touch(self, pos):
+        """A finger comes down.  Buttons answer at once; on the board it
+        may become a tap or a swipe, so wait and see."""
+        at = self.tap_on(pos)
+        free = self.lesson is None and not self.cheat_open
+        if at is not None and (free or self.cheat_open):
+            table = self.scene == 'edit' and free \
+                and self.cell_under(pos) is not None
+            self.on_click(pos if table else at)
+        elif self.scene == 'play' and free and not self.won \
+                and not self.demo_mode:
+            self.finger, self.swipe = pos, None
+        elif self.demo_mode and free:
+            self.stop_demo()
+        else:
+            self.on_click(pos)
+
+    def on_drag(self, pos):
+        """The finger moves on: every turn of it is a step, and holding it
+        still keeps walking."""
+        if self.finger is None:
+            return
+        dx, dy = pos[0] - self.finger[0], pos[1] - self.finger[1]
+        if max(abs(dx), abs(dy)) < SWIPE:
+            return
+        d = (RIGHT if dx > 0 else LEFT) if abs(dx) >= abs(dy) \
+            else DOWN if dy > 0 else UP
+        self.finger = pos
+        if d == self.swipe or self.won:
+            return
+        armed = self.pending_item >= 0
+        self.walk = []
+        if self.autoplay is not None:
+            self.stop_demo()
+        self.push_dir(d)
+        self.swipe = d
+        self.repeat_t = 0
+        self.repeat_started = False
+        if armed:                          # one swipe aims, it does not walk
+            self.finger = None
+
+    def on_lift(self, pos):
+        """The finger is gone; if it never moved, that was a tap."""
+        tapped = self.finger is not None and self.swipe is None
+        self.finger = self.swipe = None
+        if tapped:
+            self.on_click(pos)
+        self.mouse = (-1, -1)              # nothing hovers over glass
 
     def on_click(self, pos, button=1):
         """Left click presses whatever was drawn last under the cursor;
@@ -939,7 +1000,8 @@ class Game(Workshop):
             if cell is not None:
                 self.click_cell(cell)
 
-    MENU = ('start', 'chapters', 'workshop', 'codex', 'settings', 'quit')
+    MENU = ('start', 'chapters', 'workshop', 'codex', 'settings') + (
+        () if device.IOS else ('quit',))   # apps do not quit themselves there
 
     def menu_pick(self, i):
         self.menu_i = i
@@ -961,7 +1023,7 @@ class Game(Workshop):
             self.menu_i = (self.menu_i + 1) % n
         elif ev.key in CONFIRM:
             self.menu_pick(self.menu_i)
-        elif ev.key == pygame.K_ESCAPE:
+        elif ev.key == pygame.K_ESCAPE and 'quit' in self.MENU:
             self.running = False
 
     @staticmethod
@@ -1012,7 +1074,8 @@ class Game(Workshop):
         elif ev.key == pygame.K_ESCAPE:
             self.go('menu')
 
-    SETTINGS = ('lang', 'music_on', 'sound_on', 'deadlock_on', 'anim_on', 'full_on')
+    SETTINGS = ('lang', 'music_on', 'sound_on', 'deadlock_on', 'anim_on') + (
+        () if device.TOUCH else ('full_on',))
 
     def toggle_setting(self, i):
         self.settings_i = i
@@ -1180,6 +1243,11 @@ class Game(Workshop):
         self.scenery(self.sheet.theme if self.scene == 'edit'
                      else ch).tick(dt)
         self.tick_workshop(dt)
+        if device.TOUCH and self.time - self.kept_at > 5000:
+            self.kept_at = self.time       # phones end an app without a word
+            if self.scene == 'play' and self.state is not None \
+                    and self.state.rec is None:
+                self.keep_progress()
         self.rend.tick(dt)
         self.music.ask(PIECES.get(ch, TITLE))
         self.music.tick(dt)
@@ -1198,6 +1266,13 @@ class Game(Workshop):
             self.rec_wait -= dt
             if self.rec_wait <= 0:
                 self.end_recording()
+
+        if self.swipe is not None and self.finger is not None:
+            self.repeat_t += dt
+            if self.repeat_t >= (KEY_REPEAT if self.repeat_started
+                                 else HOLD_DELAY) and not self.won:
+                self.repeat_t, self.repeat_started = 0, True
+                self.apply(('move', self.swipe))
 
         if self.repeat_key is not None:
             if not pygame.key.get_pressed()[self.repeat_key]:
@@ -1242,6 +1317,9 @@ class Game(Workshop):
         if ev.type == pygame.QUIT:
             self.running = False
         elif ev.type == pygame.KEYDOWN:
+            if ev.key == pygame.K_AC_BACK:         # the back button of Android
+                self._escape()
+                return
             self.on_key(ev)
         elif ev.type == pygame.KEYUP:
             if ev.key == self.repeat_key:
@@ -1250,10 +1328,16 @@ class Game(Workshop):
             self.mouse = ev.pos
             if self.scene == 'edit':
                 self.on_edit_motion(ev.pos)
+            self.on_drag(ev.pos)
         elif ev.type == pygame.MOUSEBUTTONDOWN:
-            self.on_click(ev.pos, ev.button)
+            if getattr(ev, 'touch', False):        # a finger, on any machine
+                self.on_touch(ev.pos)
+            else:
+                self.on_click(ev.pos, ev.button)
         elif ev.type == pygame.MOUSEBUTTONUP:
             self.end_stroke()
+            if getattr(ev, 'touch', False):
+                self.on_lift(ev.pos)
         elif ev.type == pygame.TEXTINPUT:
             self.on_text(ev.text)
         elif ev.type == pygame.TEXTEDITING:
@@ -1264,6 +1348,18 @@ class Game(Workshop):
             self.music.hold(True)
         elif ev.type == pygame.WINDOWRESTORED:
             self.music.hold(False)
+        elif ev.type in (pygame.APP_WILLENTERBACKGROUND,
+                         pygame.APP_TERMINATING):
+            self.music.hold(True)
+            self.put_away()                # a phone may never come back
+        elif ev.type == pygame.APP_DIDENTERFOREGROUND:
+            self.music.hold(False)
+
+    def put_away(self):
+        """Write down everything there is to lose."""
+        self.keep_progress()
+        self.drawer.save()
+        self.save.flush()
 
     def run(self):
         while self.running:
@@ -1275,9 +1371,7 @@ class Game(Workshop):
             pygame.display.flip()
         self.stop_solver()
         self.stop_task()
-        self.keep_progress()
-        self.drawer.save()
-        self.save.flush()
+        self.put_away()
 
     # ------------------------------------------------------- drawing tools
 
@@ -1704,6 +1798,8 @@ class Game(Workshop):
             + n * 18
         r = pygame.Rect(28, 22, w, 46)
         self.paper(r, th.wall, 14)
+        if device.TOUCH and not self.cheat_open:
+            self.hot.append((r, self.knock))
         a = self.text(tag, 20, shade(th.wall, .6), (r.x + 18, r.centery + 1),
                       'midleft')
         a = self.text(name, 26, CREAM, (a.right + 14, r.centery), 'midleft')

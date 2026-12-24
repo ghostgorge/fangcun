@@ -9,6 +9,8 @@ the player switches language, so text boxes are sized for whichever of the
 two renders wider, or wrapped by measured width.
 """
 
+from .device import TOUCH
+
 LANGS = ('zh', 'en')
 
 CHAPTERS = {
@@ -112,6 +114,21 @@ S = {
     'keys_item':    ('数字键 使用道具 · T 录制回响 · I 机制讲解 · F11 全屏 · Esc 返回',
                      'Digits use items, T record echo, I explain, F11 full screen, Esc back'),
     'cheat_key':    ('连按两次 Shift 打开作弊窗口', 'Shift twice opens cheats'),
+    # said instead where there is no keyboard
+    'keys_touch':   ('在棋盘上滑一下走一步，按住不放一直走 · 点远处的格子自动走过去',
+                     'Swipe to take a step, keep holding to walk on, tap a far cell to go there'),
+    'keys_item_touch': ('用道具：先点道具，再朝目标方向滑一下 · 按钮可以撤销、重做、提示',
+                        'Items: tap one, then swipe towards the target. Buttons undo, redo and hint'),
+    'cheat_key_touch': ('连点两次左上角的关卡名打开作弊窗口', 'Tap the level name twice for cheats'),
+    'demo_keys_touch': ('点一下屏幕停止', 'Tap anywhere to stop'),
+    'in_hand_touch': ('手里的道具（点一下多一个）', 'In hand (tap for one more)'),
+    't_erase_touch': ('擦除', 'Erase'),
+    'c_box_d_touch': ('把箱子推上花位，全部点亮就过关。只能推、不能拉，一次只推得动一个。推进死角就回不来了，点「撤销」',
+                      'Push every box onto a goal. Push only, never pull, one at a time. Stuck in a corner? Tap Undo'),
+    'c_pad_d_touch': ('站在铃上点「开始录制」，走几步再点一次：时间倒回。之后你走一步，分身就重演一步，走完留在原地',
+                      'On the bell tap Record, walk, tap again: time rewinds. Then an echo repeats one step for each of yours, and stays where it ends'),
+    'c_pull_d_touch': ('往前走一步，同时把身后的箱子拖过来。先点道具，再朝要走的方向滑一下',
+                       'Step forward and drag the box behind you. Tap the item, then swipe the way you go'),
     'cleared_pct':  ('完成 %d/%d', '%d/%d cleared'),
     'workshop':     ('工坊', 'Workshop'),
     'own':          ('自制', 'Own'),
@@ -284,7 +301,7 @@ class Lang(object):
         return pair[0 if self.code == 'zh' else 1]
 
     def __call__(self, key, *args):
-        pair = S.get(key)
+        pair = (TOUCH and S.get(key + '_touch')) or S.get(key)
         if pair is None:
             return key
         text = self.pick(pair)
