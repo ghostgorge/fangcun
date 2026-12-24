@@ -19,6 +19,13 @@
   <dict><key>CFBundlePrimaryIcon</key><dict>
     <key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string></array>
   </dict></dict>
+  <key>CFBundleSupportedPlatforms</key><array><string>${IOS_PLATFORM}</string></array>
+  <key>DTPlatformName</key><string>${IOS_SDK}</string>
+  <key>DTPlatformVersion</key><string>${IOS_SDK_VERSION}</string>
+  <key>DTSDKName</key><string>${IOS_SDK}${IOS_SDK_VERSION}</string>
+  <key>MinimumOSVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
+  <key>UIApplicationSupportsIndirectInputEvents</key><true/>
+  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
   <key>ITSAppUsesNonExemptEncryption</key><false/>
   <key>LSApplicationCategoryType</key><string>public.app-category.puzzle-games</string>
   <key>LSRequiresIPhoneOS</key><true/>

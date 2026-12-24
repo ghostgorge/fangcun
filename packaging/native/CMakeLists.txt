@@ -6,7 +6,10 @@
 #   HOST_TEST the same program for the computer at hand, which is the
 #             quickest way to find out whether it all holds together
 cmake_minimum_required(VERSION 3.24)
-project(fangcun VERSION 4.0.0 LANGUAGES C CXX)
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/../../__init__.py VERSION_LINE
+     REGEX "^__version__")
+string(REGEX MATCH "[0-9.]+" GAME_VERSION "${VERSION_LINE}")
+project(fangcun VERSION ${GAME_VERSION} LANGUAGES C CXX)
 if(APPLE)
   enable_language(OBJC)
 endif()
@@ -148,13 +151,21 @@ target_link_libraries(${APP} PRIVATE python SDL2::SDL2main
                       SDL2::SDL2-static SDL2_ttf::SDL2_ttf-static
                       SDL2_mixer::SDL2_mixer-static)
 if(IOS)
+  # what Xcode would write into the Info.plist
+  if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+    set(IOS_PLATFORM iPhoneSimulator)
+  else()
+    set(IOS_PLATFORM iPhoneOS)
+  endif()
+  string(TOLOWER ${IOS_PLATFORM} IOS_SDK)
+  execute_process(COMMAND xcrun --sdk ${IOS_SDK} --show-sdk-version
+                  OUTPUT_VARIABLE IOS_SDK_VERSION
+                  OUTPUT_STRIP_TRAILING_WHITESPACE)
+  configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../ios/Info.plist.in
+                 ${CMAKE_BINARY_DIR}/Info.plist)
   set_target_properties(fangcun PROPERTIES
     MACOSX_BUNDLE ON
-    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/../ios/Info.plist.in
-    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER io.github.ghostgorge.fangcun
-    XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
-    XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO
-    XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT NO
-    XCODE_ATTRIBUTE_DEAD_CODE_STRIPPING NO
-    XCODE_ATTRIBUTE_LD_RUNPATH_SEARCH_PATHS "@executable_path/Frameworks")
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_BINARY_DIR}/Info.plist)
+  target_link_options(fangcun PRIVATE
+    -Wl,-rpath,@executable_path/Frameworks)
 endif()

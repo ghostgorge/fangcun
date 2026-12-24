@@ -18,18 +18,20 @@ fi
 [ -d "$deps/Python.xcframework" ] || "$here/../fetch.sh" ios "$deps"
 
 echo "== native"
-cmake -S "$here/../native" -B "$work/$sdk" -G Xcode \
+cmake -S "$here/../native" -B "$work/$sdk" -G "Unix Makefiles" \
+    -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$sdk \
     -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
     -DTEST_HOOK=${TEST:-0} -DDEPS="$deps" > "$work/$sdk.log" 2>&1 \
     || { tail -40 "$work/$sdk.log"; exit 1; }
-cmake --build "$work/$sdk" --config Release --target fangcun -- \
-    CODE_SIGNING_ALLOWED=NO > "$work/$sdk-build.log" 2>&1 \
+cmake --build "$work/$sdk" --target fangcun -j "$(sysctl -n hw.ncpu)" \
+    > "$work/$sdk-build.log" 2>&1 \
     || { grep -E "error|rror:" "$work/$sdk-build.log" | head -40
          tail -20 "$work/$sdk-build.log"; exit 1; }
 rm -rf "${work:?}/fangcun.app" "${work:?}/stdlib" "${work:?}/Payload"
 app="$work/fangcun.app"
-cp -R "$work/$sdk/Release-$sdk/fangcun.app" "$app"
+cp -R "$work/$sdk/fangcun.app" "$app"
+plutil -lint "$app/Info.plist"
 
 echo "== contents"
 cp "$here"/../icons/AppIcon*.png "$app/"
