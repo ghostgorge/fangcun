@@ -8,7 +8,8 @@ shot() { adb exec-out screencap -p > "$shots/$1.png"; }
 log() { adb shell cat /data/data/$app/files/fangcun_save/startup.log; }
 finish() {
     adb logcat -d > "$shots/logcat.txt" || true
-    grep -iE "fangcun|python|SDL|AndroidRuntime" "$shots/logcat.txt" | tail -60
+    grep -E " (python|SDL|fangcun|AndroidRuntime|DEBUG|libc) *:| ANR " \
+        "$shots/logcat.txt" | tail -60
 }
 trap finish EXIT
 adb root; adb wait-for-device; sleep 3

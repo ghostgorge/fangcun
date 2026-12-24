@@ -1,5 +1,13 @@
 # Builds the game for Windows, Android and iOS and tries each one out.
-# A tag like v4.0.0 also puts the files into a release of that name.
+#
+# To publish: make a release on GitHub with a new tag like v4.0.0.  The tag
+# starts this, and each file is attached to the release once it has passed
+# its test.  A tag pushed without a release gets a draft to be published by
+# hand.
+#
+# Optional secrets, for APKs that can be installed over older ones:
+#   FANGCUN_KEYSTORE  a PKCS12 keystore in base64, alias "fangcun"
+#   FANGCUN_KEYPASS   its password
 name: release
 
 on:
@@ -10,7 +18,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -22,9 +30,24 @@ defaults:
 
 env:
   SDL_AUDIODRIVER: dummy
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag and version agree
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          grep -q "__version__ = '${GITHUB_REF_NAME#v}'" __init__.py
+          sleep 20          # a release made on the website comes with its tag
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME"
+
   windows:
+    needs: prepare
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -45,6 +68,7 @@ jobs:
       - name: Start it
         shell: pwsh
         run: |
+          mkdir shots | Out-Null
           $log = "$HOME\.fangcun\startup.log"
           if (Test-Path $log) { Remove-Item $log }
           $p = Start-Process dist\fangcun.exe -PassThru
@@ -53,18 +77,25 @@ jobs:
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $pic = New-Object System.Drawing.Bitmap $b.Width, $b.Height
           [System.Drawing.Graphics]::FromImage($pic).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $pic.Save("$PWD\windows.png")
+          $pic.Save("$PWD\shots\1_title.png")
           Get-Content $log
           if ($p.HasExited) { throw "the game ended by itself" }
           if (-not (Select-String -Path $log -Pattern "levels loaded: 102")) { throw "no levels" }
           Stop-Process -Name fangcun
       - uses: actions/upload-artifact@v7
         with: {name: windows, path: dist/fangcun.exe}
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: fangcun/packaging/attach.sh dist/fangcun.exe windows.exe
       - uses: actions/upload-artifact@v7
         if: always()
-        with: {name: shots-windows, path: windows.png}
+        with: {name: shots-windows, path: shots}
+      - name: Pictures in the log
+        if: always()
+        run: python fangcun/packaging/show.py shots
 
   android:
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -74,19 +105,20 @@ jobs:
       - uses: actions/setup-java@v6
         with: {distribution: temurin, java-version: '17'}
       - name: Build
+        env:
+          KEYSTORE: ${{ secrets.FANGCUN_KEYSTORE }}
+          FANGCUN_KEYPASS: ${{ secrets.FANGCUN_KEYPASS }}
         run: |
           sudo apt-get install -y -q ninja-build > /dev/null
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"; echo "$ANDROID_NDK_HOME"
-          fangcun/packaging/android/build.sh work fangcun.apk 2>&1 | grep -v "Building C\|Building CXX"
-          test -f fangcun.apk
-          cp work/unsigned.apk .
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/key.p12"
+            export FANGCUN_KEYSTORE="$RUNNER_TEMP/key.p12"
+          fi
+          set -o pipefail
+          fangcun/packaging/android/build.sh work fangcun.apk 2>&1 | grep -v "Building C"
       - uses: actions/upload-artifact@v7
-        with:
-          name: android
-          path: |
-            fangcun.apk
-            unsigned.apk
+        with: {name: android, path: fangcun.apk}
       - name: Allow the emulator to use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -101,31 +133,39 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash fangcun/packaging/android/try.sh fangcun.apk shots
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: fangcun/packaging/attach.sh fangcun.apk android.apk
       - uses: actions/upload-artifact@v7
         if: always()
         with: {name: shots-android, path: shots}
+      - name: Pictures in the log
+        if: always()
+        run: python3 fangcun/packaging/show.py shots
 
   ios:
+    needs: prepare
     runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        sdk: [device, simulator]
     steps:
       - uses: actions/checkout@v7
         with: {path: fangcun}
       - uses: actions/setup-python@v7
         with: {python-version: '3.13'}
-      - name: Build
-        run: |
-          if [ ${{ matrix.sdk }} = simulator ]; then export TEST=1; fi
-          fangcun/packaging/ios/build.sh work ${{ matrix.sdk }}
-      - uses: actions/upload-artifact@v7
-        if: matrix.sdk == 'device'
-        with: {name: ios, path: work/fangcun-ios.ipa}
+      - name: Build for the simulator
+        run: TEST=1 fangcun/packaging/ios/build.sh work simulator
       - name: Play it in the simulator
-        if: matrix.sdk == 'simulator'
         run: fangcun/packaging/ios/try.sh work/fangcun.app shots
+      - name: Pictures in the log
+        if: always()
+        run: python3 fangcun/packaging/show.py shots
       - uses: actions/upload-artifact@v7
-        if: always() && matrix.sdk == 'simulator'
+        if: always()
         with: {name: shots-ios, path: shots}
+      - name: Build for iPhone and iPad
+        if: always()
+        run: fangcun/packaging/ios/build.sh work device
+      - uses: actions/upload-artifact@v7
+        with: {name: ios, path: work/fangcun-ios.ipa}
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: fangcun/packaging/attach.sh work/fangcun-ios.ipa ios-unsigned.ipa
